@@ -28,10 +28,11 @@ export async function retrieveAgentKnowledge(input: { agentId: string; query: st
     chars += chunk.length + 2;
     sources.push({ sourceType: row.source_type, sourceId: row.source_id, title: row.title, relevanceScore: Number(row.relevance_score || 0), version: row.version, contentChars: content.length });
   }
-  const { data: retrieval, error: retrievalError } = await client.from("ai_knowledge_retrievals").insert({ agent_id: input.agentId, query_text: input.query, language: input.language || "auto", provider: input.provider || null, model: input.model || null, source_count: sources.length, context_chars: chars, created_by: input.userId }).select("id").single();
+  const { data: retrievalId, error: retrievalError } = await client.rpc("crm_record_knowledge_retrieval", {
+    p_agent_id: input.agentId, p_query: input.query.slice(0, 6000), p_language: input.language || "auto",
+    p_provider: input.provider || null, p_model: input.model || null,
+    p_context_chars: chars, p_sources: sources,
+  });
   if (retrievalError) throw new Error(`Knowledge source tracking failed: ${retrievalError.message}`);
-  const sourceRows = sources.map((source) => ({ retrieval_id: retrieval.id, source_type: source.sourceType, source_id: source.sourceId, title: source.title, relevance_score: source.relevanceScore, version: source.version, content_chars: source.contentChars }));
-  const { error: sourceError } = await client.from("ai_knowledge_retrieval_sources").insert(sourceRows);
-  if (sourceError) throw new Error(`Knowledge source tracking failed: ${sourceError.message}`);
-  return { context: chunks.join("\n\n"), retrievalId: retrieval.id as string, sources, sourceCount: sources.length, contextChars: chars, masterInstructionsConfigured: Boolean(master), masterInstructionsRequired: agent.master_instructions_required !== false };
+  return { context: chunks.join("\n\n"), retrievalId: retrievalId as string, sources, sourceCount: sources.length, contextChars: chars, masterInstructionsConfigured: Boolean(master), masterInstructionsRequired: agent.master_instructions_required !== false };
 }

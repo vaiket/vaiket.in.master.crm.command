@@ -1,10 +1,9 @@
 import { NextResponse } from "next/server";
-import { createClient } from "../../../../lib/supabase/server";
+import { isAuthError, requireStaff } from "../../../../lib/server/auth";
 
 export async function GET() {
-  const client = await createClient();
-  const { data: { user } } = await client.auth.getUser();
-  if (!user) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  const staff = await requireStaff();
+  if (isAuthError(staff)) return staff;
 
   const ariConfigured = Boolean(
     (process.env.ASTERISK_ARI_URL?.trim() || process.env.ASTERISK_ARI_BASE_URL?.trim()) &&

@@ -1,12 +1,22 @@
 import { NextResponse } from "next/server";
-import { createClient } from "../../../../../../lib/supabase/server";
+import { isAuthError, requireStaff } from "../../../../../../lib/server/auth";
+import { saveKnowledgeItem } from "../../../../../../lib/server/knowledge";
 
-export async function GET(_request: Request, { params }: { params: Promise<{ id: string; documentId: string }> }) { const client = await createClient(); const { data: { user } } = await client.auth.getUser(); if (!user) return NextResponse.json({ error: "Authentication required." }, { status: 401 }); const { id, documentId } = await params; const [document, versions] = await Promise.all([client.from("knowledge_base_documents").select("*").eq("knowledge_base_id", id).eq("id", documentId).single(), client.from("knowledge_base_versions").select("*").eq("knowledge_base_id", id).eq("document_id", documentId).order("version", { ascending: false })]); if (document.error) return NextResponse.json({ error: document.error.message }, { status: 404 }); return NextResponse.json({ document: document.data, versions: versions.data || [] }); }
+export async function GET(_request: Request, { params }: { params: Promise<{ id: string; documentId: string }> }) {
+  const auth = await requireStaff();
+  if (isAuthError(auth)) return auth;
+  const { id, documentId } = await params;
+  const [document, versions] = await Promise.all([
+    auth.client.from("knowledge_base_documents").select("*").eq("knowledge_base_id", id).eq("id", documentId).single(),
+    auth.client.from("knowledge_base_versions").select("*").eq("knowledge_base_id", id).eq("document_id", documentId)
+      .order("version", { ascending: false }).limit(100),
+  ]);
+  if (document.error) return NextResponse.json({ error: "Document not found." }, { status: 404 });
+  if (versions.error) return NextResponse.json({ error: "Version history unavailable." }, { status: 500 });
+  return NextResponse.json({ document: document.data, versions: versions.data || [] });
+}
 
 export async function PATCH(request: Request, { params }: { params: Promise<{ id: string; documentId: string }> }) {
-  const client = await createClient(); const { data: { user } } = await client.auth.getUser(); if (!user) return NextResponse.json({ error: "Authentication required." }, { status: 401 }); const { id, documentId } = await params; const body = await request.json().catch(() => null) as Record<string, unknown> | null; if (!body) return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
-  const existing = await client.from("knowledge_base_documents").select("*").eq("knowledge_base_id", id).eq("id", documentId).single(); if (existing.error) return NextResponse.json({ error: existing.error.message }, { status: 404 }); let next: Record<string, unknown> = existing.data;
-  if (typeof body.rollbackVersion === "number") { const version = await client.from("knowledge_base_versions").select("snapshot,version").eq("knowledge_base_id", id).eq("document_id", documentId).eq("version", body.rollbackVersion).single(); if (version.error || !version.data) return NextResponse.json({ error: "Requested version was not found." }, { status: 404 }); next = { ...version.data.snapshot as Record<string, unknown> }; }
-  for (const key of ["title", "slug", "content", "source_url", "category_id", "policy_expires_at", "status"]) if (key in body && key !== "rollbackVersion") next[key] = body[key]; const versionNumber = Number(existing.data.version || 1) + 1; const updates = { title: next.title, slug: next.slug, content: next.content, source_url: next.source_url, category_id: next.category_id, policy_expires_at: next.policy_expires_at, status: next.status, version: versionNumber, updated_by: user.id, published_at: next.status === "published" ? new Date().toISOString() : existing.data.published_at };
-  const updated = await client.from("knowledge_base_documents").update(updates).eq("id", documentId).select("*").single(); if (updated.error) return NextResponse.json({ error: updated.error.message }, { status: 500 }); await client.from("knowledge_base_versions").insert({ knowledge_base_id: id, document_id: documentId, version: versionNumber, snapshot: updated.data, change_note: typeof body.change_note === "string" ? body.change_note : (body.rollbackVersion ? `Rollback to version ${body.rollbackVersion}` : "Updated document"), created_by: user.id }); await client.from("knowledge_base_audit_logs").insert({ knowledge_base_id: id, entity_type: "document", entity_id: documentId, action: body.rollbackVersion ? "rolled_back" : "updated", actor_id: user.id, metadata: { version: versionNumber, rollbackVersion: body.rollbackVersion || null } }); return NextResponse.json({ document: updated.data });
+  const { id, documentId } = await params;
+  return saveKnowledgeItem(request, "document", id, documentId);
 }

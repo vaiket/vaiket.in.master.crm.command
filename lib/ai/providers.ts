@@ -42,8 +42,8 @@ export async function recordUsage(input: {
   costUsd?: number;
 }) {
   const admin = createAdminClient();
-  if (!admin) return;
-  await admin.from("integration_usage").insert({
+  if (!admin) { console.error("CRM usage tracking unavailable: admin client is not configured."); return; }
+  const { error } = await admin.from("integration_usage").insert({
     provider: input.provider,
     operation: input.operation,
     units: input.units,
@@ -53,6 +53,7 @@ export async function recordUsage(input: {
     status: input.status,
     error_code: input.errorCode ?? null,
   });
+  if (error) console.error("CRM usage tracking write failed.");
 }
 
 export async function transcribeWithGroq(file: File, language?: string, options: { deferUsage?: boolean; prompt?: string; model?: string } = {}) {

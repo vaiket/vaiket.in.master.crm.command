@@ -1,19 +1,21 @@
 import { NextResponse } from "next/server";
-import { createClient } from "../../../../../lib/supabase/server";
+import { isAuthError, requireStaff } from "../../../../../lib/server/auth";
+import { createAdminClient } from "../../../../../lib/supabase/admin";
 import { probeVobizAnswerEndpoint, vobizCredentials, vobizRequest } from "../../../../../lib/telephony/vobiz";
 
 export const dynamic = "force-dynamic";
 
 export async function GET() {
-  const client = await createClient();
-  const { data: { user } } = await client.auth.getUser();
-  if (!user) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  const staff = await requireStaff();
+  if (isAuthError(staff)) return staff;
+  const admin = createAdminClient();
+  if (!admin) return NextResponse.json({ error: "Authorization service unavailable." }, { status: 503 });
 
   const configured = Boolean(vobizCredentials());
   const publicWebhook = process.env.VOBIZ_ANSWER_URL?.trim()
     ? probeVobizAnswerEndpoint(process.env.VOBIZ_ANSWER_URL.trim())
     : Promise.resolve({ ready: false, reason: "VOBIZ_ANSWER_URL is not configured." });
-  const activeCallQuery = client.from("call_history").select("id", { count: "exact", head: true })
+  const activeCallQuery = admin.from("call_history").select("id", { count: "exact", head: true })
     .is("ended_at", null).in("outcome", ["initiated", "ringing", "answered", "in-progress", "provider_unconfirmed"]);
   let balance: { currency: string; availableBalance: number; status: string } | null = null;
   let numbers: Array<Record<string, unknown>> = [];

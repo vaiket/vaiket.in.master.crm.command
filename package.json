@@ -12,7 +12,10 @@
     "test:vobiz-ai-stream": "tsx scripts/test-vobiz-ai-stream.ts",
     "test:vobiz-live-providers": "node --import tsx scripts/test-vobiz-live-providers.mjs",
     "test:vobiz-call-start": "tsx scripts/test-vobiz-call-start.ts",
-    "test": "npm run test:vobiz-media && npm run test:vobiz-ai-stream && npm run test:vobiz-call-start"
+    "test:unit": "node --import tsx --test tests/unit/*.test.ts",
+    "test:api": "node --import tsx --test tests/integration/*.test.ts",
+    "test:db": "powershell -NoProfile -File tests/run-db-tests.ps1",
+    "test": "npm run test:vobiz-media && npm run test:vobiz-ai-stream && npm run test:vobiz-call-start && npm run test:unit && npm run test:api"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.716.0",

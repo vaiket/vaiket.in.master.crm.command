@@ -1,14 +1,14 @@
 import { NextResponse } from "next/server";
 import { ProviderError, recordUsage } from "../../../../lib/ai/providers";
 import { getTtsProvider } from "../../../../lib/ai/tts";
-import { createClient } from "../../../../lib/supabase/server";
+import { isAuthError, requireStaff } from "../../../../lib/server/auth";
 
 export async function POST(request: Request) {
-  const client = await createClient();
-  const { data: { user } } = await client.auth.getUser();
-  if (!user) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  const staff = await requireStaff();
+  if (isAuthError(staff)) return staff;
   const body = await request.json().catch(() => null) as { text?: string; languageCode?: string; speaker?: string; model?: "bulbul:v4-flash" | "bulbul:v3"; pace?: number } | null;
   if (!body?.text?.trim()) return NextResponse.json({ error: "Text is required." }, { status: 400 });
+  if (body.text.length > 3000) return NextResponse.json({ error: "Text exceeds 3000 characters." }, { status: 413 });
   const started = Date.now();
   try { return NextResponse.json(await getTtsProvider().synthesize({ text: body.text.trim(), languageCode: typeof body.languageCode === "string" ? body.languageCode : undefined, speaker: typeof body.speaker === "string" ? body.speaker : undefined, model: body.model, pace: body.pace })); }
   catch (error) {

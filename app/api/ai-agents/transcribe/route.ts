@@ -1,14 +1,14 @@
 import { NextResponse } from "next/server";
 import { ProviderError, recordUsage, transcribeWithGroq } from "../../../../lib/ai/providers";
-import { createClient } from "../../../../lib/supabase/server";
+import { isAuthError, requireStaff } from "../../../../lib/server/auth";
 
 export async function POST(request: Request) {
-  const client = await createClient();
-  const { data: { user } } = await client.auth.getUser();
-  if (!user) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  const staff = await requireStaff();
+  if (isAuthError(staff)) return staff;
   const form = await request.formData().catch(() => null);
   const file = form?.get("audio");
   if (!(file instanceof File)) return NextResponse.json({ error: "An audio file is required." }, { status: 400 });
+  if (file.size > 10_000_000) return NextResponse.json({ error: "Audio file exceeds 10 MB." }, { status: 413 });
   const started = Date.now();
   try {
     return NextResponse.json(await transcribeWithGroq(file, typeof form?.get("language") === "string" ? form.get("language") as string : undefined));

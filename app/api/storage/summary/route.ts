@@ -1,4 +1,14 @@
 import { NextResponse } from "next/server";
-import { createClient } from "@/lib/supabase/server";
-type RecordingStorageRow = { size_bytes: number | null; duration_seconds: number | null; status: string };
-export async function GET(){try{const supabase=await createClient();const {data:{user}}=await supabase.auth.getUser();if(!user)return NextResponse.json({error:"Unauthorized"},{status:401});const {data,error}=await supabase.from("recordings").select("size_bytes,duration_seconds,status");if(error)throw error;const rows=(data??[]) as RecordingStorageRow[];const ready=rows.filter(x=>x.status==="ready");const used=ready.reduce((sum,x)=>sum+Number(x.size_bytes||0),0);const limit=Number(process.env.RECORDING_STORAGE_LIMIT_BYTES??5368709120);return NextResponse.json({usedBytes:used,limitBytes:limit,remainingBytes:Math.max(0,limit-used),recordingCount:ready.length,minutes:Math.round(ready.reduce((sum,x)=>sum+Number(x.duration_seconds||0),0)/60),warning:used>=limit?"100":used>=limit*.9?"90":used>=limit*.8?"80":null});}catch(error){return NextResponse.json({error:error instanceof Error?error.message:"Unable to load storage summary"},{status:500});}}
+import { isAuthError, requireStaff } from "@/lib/server/auth";
+export async function GET() {
+  const staff = await requireStaff(["manager", "admin"]);
+  if (isAuthError(staff)) return staff;
+  const { data, error } = await staff.client.rpc("crm_recording_storage_summary");
+  if (error || !data) return NextResponse.json({ error: "Storage summary unavailable." }, { status: 503 });
+  const summary = data as { usedBytes: number; recordingCount: number; minutes: number };
+  const used = summary.usedBytes;
+  const limit = Number(process.env.RECORDING_STORAGE_LIMIT_BYTES ?? 5368709120);
+  return NextResponse.json({ usedBytes: used, limitBytes: limit, remainingBytes: Math.max(0, limit - used),
+    recordingCount: summary.recordingCount, minutes: summary.minutes,
+    warning: used >= limit ? "100" : used >= limit * 0.9 ? "90" : used >= limit * 0.8 ? "80" : null });
+}

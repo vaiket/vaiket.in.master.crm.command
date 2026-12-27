@@ -48,6 +48,7 @@ export default function LiveCallingPage() {
   const [recordingConsent, setRecordingConsent] = useState(false);
   const [busy, setBusy] = useState(false);
   const startInFlight = useRef(false);
+  const startRequestId = useRef<string | null>(null);
   const [startUnconfirmed, setStartUnconfirmed] = useState(false);
   const [startPhase, setStartPhase] = useState("");
   const [durationSeconds, setDurationSeconds] = useState(180);
@@ -94,7 +95,7 @@ export default function LiveCallingPage() {
           if (data.state) {
             const state = String(data.state);
             setCallState(state);
-            if (["completed", "hangup", "failed", "busy", "no-answer", "noanswer", "canceled", "cancelled", "rejected"].includes(state.toLowerCase().replace(/[\s_]+/g, "-"))) setCallId("");
+            if (["completed", "hangup", "failed", "busy", "no-answer", "noanswer", "canceled", "cancelled", "rejected"].includes(state.toLowerCase().replace(/[\s_]+/g, "-"))) { setCallId(""); startRequestId.current = null; }
           }
         }
       } catch { /* keep the last visible transcript while the network retries */ }
@@ -115,7 +116,8 @@ export default function LiveCallingPage() {
     let responseReceived = false;
     try {
       setCosts(null);
-      const response = await fetch("/api/telephony/vobiz/calls", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ to: normalizedPhone, agentId, consentConfirmed, recordingConsent, durationSeconds, silenceTimeoutSeconds, aiRetryAttempts }) });
+      startRequestId.current ??= crypto.randomUUID();
+      const response = await fetch("/api/telephony/vobiz/calls", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ requestId: startRequestId.current, to: normalizedPhone, agentId, consentConfirmed, recordingConsent, durationSeconds, silenceTimeoutSeconds, aiRetryAttempts }) });
       responseReceived = true;
       setStartPhase("Reading Vobiz confirmation…");
       const data = await response.json().catch(() => ({}));
@@ -126,6 +128,11 @@ export default function LiveCallingPage() {
         throw new Error(data.error || "Vobiz may have started the call. Check Call History before trying again.");
       }
       if (!response.ok) throw new Error(data.error || `Call request failed (HTTP ${response.status}).`);
+      if (data.duplicate) {
+        if (data.providerCallId) { setCallId(String(data.providerCallId)); setConversationId(String(data.conversationId || "")); setCallState("Call already requested"); return; }
+        setStartUnconfirmed(true);
+        throw new Error(data.message || "The prior request is still being reconciled. Do not redial.");
+      }
       const startedId = data.call?.request_uuid || data.call?.call_uuid || data.call?.CallUUID;
       if (!startedId) {
         setStartUnconfirmed(true);
@@ -165,7 +172,7 @@ export default function LiveCallingPage() {
       const response = await fetch(`/api/telephony/vobiz/calls?callId=${encodeURIComponent(callId)}`, { method: "DELETE" });
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || "Could not end the Vobiz call.");
-      setCallId(""); setCallState("Call ended");
+      setCallId(""); startRequestId.current = null; setCallState("Call ended");
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not end the call."); }
     finally { setBusy(false); }
   }

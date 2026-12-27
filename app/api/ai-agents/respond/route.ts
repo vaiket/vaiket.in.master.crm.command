@@ -1,7 +1,7 @@
 import { NextResponse } from "next/server";
 import { ProviderError, recordUsage, respondWithGroq, respondWithOpenAI } from "../../../../lib/ai/providers";
 import { retrieveAgentKnowledge } from "../../../../lib/ai/knowledge";
-import { createClient } from "../../../../lib/supabase/server";
+import { isAuthError, requireStaff } from "../../../../lib/server/auth";
 
 type Message = { role: "system" | "user" | "assistant"; content: string };
 
@@ -18,18 +18,30 @@ function boundedHistory(messages: Message[], limit = 6000): Message[] {
 }
 
 export async function POST(request: Request) {
-  const client = await createClient();
-  const { data: { user } } = await client.auth.getUser();
-  if (!user) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  const staff = await requireStaff();
+  if (isAuthError(staff)) return staff;
+  const client = staff.client;
   const body = await request.json().catch(() => null) as { agentId?: string; conversationId?: string; messages?: Message[] } | null;
-  if (!body?.agentId || !Array.isArray(body.messages) || !body.messages.length) return NextResponse.json({ error: "agentId and messages are required." }, { status: 400 });
-  const { data: agent, error: agentError } = await client.from("ai_agents").select("id,system_prompt,model,llm_provider,knowledge_base,conversation_rules,conversation_goal,greeting,language,master_instructions,master_instructions_required").eq("id", body.agentId).single();
+  const uuid = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
+  if (!body?.agentId || !uuid.test(body.agentId) || !Array.isArray(body.messages) || !body.messages.length
+    || body.messages.length > 20 || !body.messages.every((message) => message && ["user", "assistant"].includes(message.role)
+      && typeof message.content === "string" && message.content.length <= 6000)
+    || body.messages[body.messages.length - 1].role !== "user") {
+    return NextResponse.json({ error: "A valid agent and up to 20 bounded messages ending with a user turn are required." }, { status: 400 });
+  }
+  if (body.conversationId) {
+    if (!uuid.test(body.conversationId)) return NextResponse.json({ error: "Invalid conversation ID." }, { status: 400 });
+    const { data: session } = await client.from("conversations").select("id").eq("id", body.conversationId)
+      .eq("ai_agent_id", body.agentId).eq("session_type", "browser_test").eq("status", "open").maybeSingle();
+    if (!session) return NextResponse.json({ error: "Browser test session not found." }, { status: 404 });
+  }
+  const { data: agent, error: agentError } = await client.from("ai_agents").select("id,system_prompt,model,llm_provider,knowledge_base,conversation_rules,conversation_goal,greeting,language,master_instructions,master_instructions_required").eq("id", body.agentId).eq("active", true).single();
   if (agentError) return NextResponse.json({ error: agentError.message, code: "agent_configuration_unavailable", stage: "agent_lookup", providerAttempted: false }, { status: 503 });
   if (!agent) return NextResponse.json({ error: "Agent not found.", code: "agent_not_found", stage: "agent_lookup", providerAttempted: false }, { status: 404 });
   const latestUserMessage = [...body.messages].reverse().find((message) => message.role === "user");
   let knowledge;
   try {
-    knowledge = await retrieveAgentKnowledge({ agentId: agent.id, query: latestUserMessage?.content || "", language: agent.language, provider: agent.llm_provider, model: agent.model, userId: user.id });
+    knowledge = await retrieveAgentKnowledge({ agentId: agent.id, query: latestUserMessage?.content || "", language: agent.language, provider: agent.llm_provider, model: agent.model, userId: staff.userId });
   } catch (error) {
     const message = error instanceof Error ? error.message : "Knowledge retrieval failed.";
     return NextResponse.json({ error: message, code: "knowledge_retrieval_failed", stage: "knowledge_retrieval", providerAttempted: false }, { status: 503 });
@@ -59,14 +71,13 @@ export async function POST(request: Request) {
       fallbackUsed = true;
       result = await respondWithGroq(messages, fallbackModel);
     }
-    let conversationId = body.conversationId;
-    if (!conversationId) {
-      const created = await client.from("conversations").insert({ ai_agent_id: agent.id, channel: "internal", session_type: "browser_test", status: "open", last_message_at: new Date().toISOString() }).select("id").single();
-      conversationId = created.data?.id;
-    }
-    const latestUser = body.messages[body.messages.length - 1];
-    if (conversationId && latestUser) await client.from("conversation_messages").insert({ conversation_id: conversationId, sender: "customer", content: latestUser.content, provider: "browser" });
-    if (conversationId) await client.from("conversation_messages").insert({ conversation_id: conversationId, sender: "ai", content: result.text, provider: selectedProvider, latency_ms: result.latencyMs });
+    const { data: conversationId, error: historyError } = await client.rpc("crm_append_browser_test_turn", {
+      p_conversation_id: body.conversationId ?? null, p_agent_id: agent.id,
+      p_user_text: body.messages[body.messages.length - 1].content,
+      p_ai_text: result.text, p_provider: selectedProvider, p_latency_ms: result.latencyMs,
+    });
+    if (historyError) return NextResponse.json({ ...result, provider: selectedProvider, fallbackUsed,
+      trackingWarning: "The AI replied, but the conversation could not be saved. Do not retry automatically." }, { status: 202 });
     return NextResponse.json({ ...result, provider: selectedProvider, fallbackUsed, conversationId, knowledge: { retrievalId: knowledge.retrievalId, sourceCount: knowledge.sourceCount, contextChars: knowledge.contextChars, sources: knowledge.sources, masterInstructionsConfigured: knowledge.masterInstructionsConfigured } });
   } catch (error) {
     if (!(error instanceof ProviderError)) {

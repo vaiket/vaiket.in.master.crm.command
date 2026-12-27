@@ -2,4 +2,6 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import type { Database } from "../supabase/database.types";
 export type QueueAction="start"|"pause"|"resume"|"stop";
 export async function updateCampaignStatus(client:SupabaseClient,campaignId:string,action:QueueAction){const status:Database["public"]["Tables"]["call_campaigns"]["Row"]["status"]=action==="start"||action==="resume"?"running":action==="pause"?"paused":"stopped";return client.from("call_campaigns").update({status}).eq("id",campaignId).select().single();}
-export async function enqueueConsentedLeads(client:SupabaseClient,campaignId:string,leadIds:string[]){const {data:leads,error}=await client.from("leads").select("id,phone,do_not_contact,consented_to_call,business_id").in("id",leadIds);if(error)return {data:null,error};const safe=(leads??[]).filter(l=>l.phone&&!l.do_not_contact&&l.consented_to_call).map(l=>({campaign_id:campaignId,lead_id:l.id,business_phone_id:null}));return client.from("call_queue_items").upsert(safe,{onConflict:"campaign_id,lead_id"}).select();}
+export async function enqueueConsentedLeads(client:SupabaseClient,campaignId:string,leadIds:string[]){
+  return client.rpc("crm_enqueue_eligible_leads",{p_campaign_id:campaignId,p_lead_ids:leadIds});
+}

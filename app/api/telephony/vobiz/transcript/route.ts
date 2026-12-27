@@ -1,12 +1,15 @@
 import { NextResponse } from "next/server";
-import { createClient } from "../../../../../lib/supabase/server";
+import { isAuthError, requireStaff } from "../../../../../lib/server/auth";
 
 export async function GET(request: Request) {
-  const client = await createClient();
-  const { data: { user } } = await client.auth.getUser();
-  if (!user) return NextResponse.json({ error: "Authentication required." }, { status: 401 });
+  const staff = await requireStaff();
+  if (isAuthError(staff)) return staff;
+  const client = staff.client;
   const conversationId = new URL(request.url).searchParams.get("conversationId");
   if (!conversationId) return NextResponse.json({ error: "conversationId is required." }, { status: 400 });
+  if (!/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(conversationId)) return NextResponse.json({ error: "Invalid conversation ID." }, { status: 400 });
+  const { data: conversation } = await client.from("conversations").select("id").eq("id", conversationId).maybeSingle();
+  if (!conversation) return NextResponse.json({ error: "Conversation not found." }, { status: 404 });
   const { data, error } = await client.from("call_events").select("id,event_type,payload,created_at").filter("payload->>conversationId", "eq", conversationId).order("created_at", { ascending: true }).limit(150);
   if (error) return NextResponse.json({ error: "Could not load the live transcript." }, { status: 500 });
   const rows = data ?? [];

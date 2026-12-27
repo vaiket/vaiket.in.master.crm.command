@@ -109,7 +109,7 @@ export function BusinessActions({ business, client, onChanged }: {
     if (new Set(normalized.map((phone) => phone.phone_normalized)).size !== normalized.length) return setError("The same phone number appears twice.");
     setBusy(true); setError("");
     try {
-      const { error: saveError } = await client.rpc("crm_save_business_profile", {
+      const { error: saveError } = await client.rpc("crm_save_owned_business_profile", {
         p_business_id: business?.id ?? null,
         p_profile: Object.fromEntries(Object.entries(profile).map(([key, value]) => [key, value.trim()])),
         p_phones: normalized,
@@ -144,7 +144,7 @@ export function BusinessActions({ business, client, onChanged }: {
     if (!business || !confirmed || busy) return;
     setBusy(true); setError("");
     try {
-      const { error: deleteError } = await client.rpc("crm_archive_business_profile", { p_business_id: business.id });
+      const { error: deleteError } = await client.rpc("crm_archive_owned_business_profile", { p_business_id: business.id });
       if (deleteError) throw deleteError;
       setMode(null);
       await onChanged("Business profile removed from active leads. Call history was preserved.");

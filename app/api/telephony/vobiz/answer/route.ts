@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { createHmac } from "node:crypto";
 import { createAdminClient } from "../../../../../lib/supabase/admin";
 import { validVobizSignature } from "../../../../../lib/telephony/vobiz-webhook";
+import { validCallbackContext } from "../../../../../lib/telephony/callback-context";
 
 function escapeXmlAttribute(value: string) {
   return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[char]!);
@@ -11,16 +12,23 @@ export async function POST(request: Request) {
   if (!validVobizSignature(request)) return new NextResponse("Unauthorized", { status: 401 });
   const form = await request.formData().catch(() => null);
   const callId = String(form?.get("CallUUID") ?? form?.get("call_uuid") ?? "");
-  if (!callId) return new NextResponse("Missing call ID", { status: 400 });
+  if (!/^[a-zA-Z0-9_-]{8,100}$/.test(callId)) return new NextResponse("Invalid call ID", { status: 400 });
   const query = new URL(request.url).searchParams;
-  const agentId = query.get("agentId") || process.env.VOBIZ_DEFAULT_AGENT_ID || "";
+  const outgoing = ["agentId","conversationId","direction","recordingConsent","silenceTimeoutSeconds","aiRetryAttempts","ctxSig"]
+    .some((key) => query.has(key));
+  if (outgoing && (!validCallbackContext(new URL(request.url)) || query.get("direction") !== "outgoing")) {
+    return new NextResponse("Invalid callback context", { status: 401 });
+  }
+  const agentId = outgoing ? query.get("agentId") || "" : process.env.VOBIZ_DEFAULT_AGENT_ID || "";
   const admin = createAdminClient();
   if (!admin || !agentId) return new NextResponse("No active voice agent is assigned", { status: 503 });
-  let conversationId = query.get("conversationId") || "";
+  const { data: agent } = await admin.from("ai_agents").select("id").eq("id", agentId).eq("active", true).maybeSingle();
+  if (!agent) return new NextResponse("No active voice agent is assigned", { status: 503 });
+  let conversationId = outgoing ? query.get("conversationId") || "" : "";
   if (!conversationId) {
-    const { data: conversation, error } = await admin.from("conversations").insert({ lead_id: null, channel: "call", status: "open", last_message_at: new Date().toISOString() }).select("id").single();
-    if (error || !conversation) return new NextResponse("Could not create call session", { status: 503 });
-    conversationId = conversation.id;
+    const { data, error } = await admin.rpc("crm_get_or_create_inbound_conversation", { p_provider: "vobiz", p_call_id: callId });
+    if (error || !data) return new NextResponse("Could not create call session", { status: 503 });
+    conversationId = data as string;
   }
   const host = request.headers.get("x-forwarded-host") || request.headers.get("host");
   const base = process.env.VOBIZ_MEDIA_WS_URL?.trim();
@@ -31,11 +39,11 @@ export async function POST(request: Request) {
     else throw new Error("No public host");
   } catch { return new NextResponse("Media stream endpoint is not configured", { status: 503 }); }
   if (mediaUrl.protocol !== "wss:" && process.env.NODE_ENV === "production") return new NextResponse("Media stream must use WSS", { status: 503 });
-  const direction = query.get("direction") || "incoming";
-  const recordingConsent = query.get("recordingConsent") === "true";
-  const silenceTimeoutSeconds = Number(query.get("silenceTimeoutSeconds") ?? process.env.VOBIZ_DEFAULT_SILENCE_TIMEOUT_SECONDS ?? 45);
+  const direction = outgoing ? "outgoing" : "incoming";
+  const recordingConsent = outgoing && query.get("recordingConsent") === "true";
+  const silenceTimeoutSeconds = Number((outgoing ? query.get("silenceTimeoutSeconds") : null) ?? process.env.VOBIZ_DEFAULT_SILENCE_TIMEOUT_SECONDS ?? 45);
   if (!Number.isInteger(silenceTimeoutSeconds) || silenceTimeoutSeconds < 0 || silenceTimeoutSeconds > 900) return new NextResponse("Silence timeout is invalid", { status: 400 });
-  const aiRetryAttempts = Number(query.get("aiRetryAttempts") ?? process.env.VOBIZ_AI_RETRY_ATTEMPTS ?? 1);
+  const aiRetryAttempts = Number((outgoing ? query.get("aiRetryAttempts") : null) ?? process.env.VOBIZ_AI_RETRY_ATTEMPTS ?? 1);
   if (!Number.isInteger(aiRetryAttempts) || aiRetryAttempts < 1 || aiRetryAttempts > 2) return new NextResponse("AI retry policy is invalid", { status: 400 });
   const expires = String(Date.now() + 10 * 60 * 1000);
   const mediaSecret = process.env.VOBIZ_MEDIA_SECRET || process.env.VOBIZ_AUTH_TOKEN || "";
