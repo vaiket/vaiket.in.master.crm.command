@@ -16,6 +16,7 @@ const groups: { id: string; label: string; items: NavItem[] }[] = [
   { id: "workspace", label: "Workspace", items: [
     { label: "Dashboard", href: "/", icon: LayoutDashboard },
     { label: "Leads", href: "/leads", icon: Users },
+    { label: "Customer 360°", href: "/customers", icon: Users },
     { label: "Contacts", href: "/contacts", icon: Users },
     { label: "Sales Pipeline", href: "/sales-pipeline", icon: BriefcaseBusiness },
     { label: "Smart Lists", href: "/smart-lists", icon: ListFilter },
