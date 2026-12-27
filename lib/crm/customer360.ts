@@ -127,8 +127,14 @@ export function customerTimeline(detail: CustomerDetail): CustomerTimelineItem[]
 
 export function leadScore(detail: CustomerDetail) {
   const factors: { label: string; points: number; evidence: string }[] = [];
-  if (["interested", "qualified", "converted"].includes(detail.lead.status)) {
-    factors.push({ label: "Pipeline progress", points: detail.lead.status === "converted" ? 40 : detail.lead.status === "qualified" ? 30 : 18, evidence: `Lead status: ${detail.lead.status}` });
+  if (detail.lead.status === "converted") {
+    return { score: 100 as number | null, factors: [{ label: "Conversion recorded", points: 100, evidence: "Lead status: converted" }] };
+  }
+  if (detail.lead.status === "unqualified") {
+    return { score: 0 as number | null, factors: [{ label: "Unqualified outcome", points: 0, evidence: "Lead status: unqualified" }] };
+  }
+  if (["interested", "qualified"].includes(detail.lead.status)) {
+    factors.push({ label: "Pipeline progress", points: detail.lead.status === "qualified" ? 30 : 18, evidence: `Lead status: ${detail.lead.status}` });
   }
   if (detail.calls.some(call => call.duration_seconds >= 60)) {
     factors.push({ label: "Completed conversation", points: 20, evidence: "At least one call lasted 60 seconds" });

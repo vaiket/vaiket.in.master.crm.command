@@ -26,6 +26,12 @@ test("lead score uses only observable CRM events", () => {
   assert.deepEqual(result.factors.map(factor => factor.points), [30, 20, 15, 10]);
 });
 
+test("recorded terminal outcomes override engagement signals", () => {
+  const engaged = { calls: [{ id: "call-1", duration_seconds: 75 }] as CustomerDetail["calls"] };
+  assert.equal(leadScore(detail({ ...engaged, lead: { status: "converted" } as CustomerDetail["lead"] })).score, 100);
+  assert.equal(leadScore(detail({ ...engaged, lead: { status: "unqualified" } as CustomerDetail["lead"] })).score, 0);
+});
+
 test("timeline orders distinct event sources by event time", () => {
   const result = customerTimeline(detail({
     calls: [{ id: "call-1", started_at: "2026-01-02T10:00:00Z", outcome: "answered", duration_seconds: 40 }] as CustomerDetail["calls"],
