@@ -1,15 +1,17 @@
 # Vaiket CRM Command — Milestone 02 completion evidence
 
+> Architecture correction (2026-12-27): This is Vaiket's single-organization internal CRM. Earlier tenant language is superseded. The target is company-wide AI controls with department, agent, and model accounting; no SaaS tenancy layer is planned.
+
 ## Decision
 
-**Milestone 02 is not complete. Production and Milestone 03 are not ready.** Work continued from `codex/milestone-015-02` on `codex/milestone-02-completion`. No live migration, deployment, call, message, or customer communication occurred. The implementation below closes selected local UI, scoring, and test-runner gaps. Tenant architecture, AI spending admission, memory persistence, provider polling, and authenticated staging verification remain open.
+**Milestone 02 is not complete. Production and Milestone 03 are not ready.** Work continued from `codex/milestone-015-02` on `codex/milestone-02-completion`. No live migration, deployment, call, message, or customer communication occurred. The implementation below closes selected local UI, scoring, and test-runner gaps. Internal department structure, AI spending admission, memory persistence, provider polling, and authenticated staging verification remain open.
 
 ## Severity-ranked findings register
 
 | Severity | Finding and evidence | Disposition |
 | --- | --- | --- |
-| Critical | `spending_limits` is provider-wide configuration, while `lib/ai/providers.ts` records usage after provider work. No atomic reservation or per-tenant budget gate is present. | Open. Do not enable high-volume autonomous AI. |
-| Critical | Existing lead, memory, and usage records have no explicit tenant identity. A per-tenant budget or tenant-isolation claim cannot be validated from the current schema. | Open; tenancy design and staging data review required. |
+| Critical | `spending_limits` is provider-wide configuration, while `lib/ai/providers.ts` records usage after provider work. No atomic company-wide, department, or agent reservation gate is present. | Open. Do not enable high-volume autonomous AI. |
+| High | Existing employee and usage records have no department relationship. Department budgets and access rules are therefore undefined; no tenant identity is needed. | Open; internal department design and staging data review required. |
 | High | `customer_memory` is a single mutable row per lead without source-linked versions or correction history. | Open; legacy memory is labeled unverified in UI. |
 | High | `crm_reconcile_vobiz_state` replays local stored events, but there is no verified scheduled provider status poll or recording availability worker. | Open; unknown call states require review. |
 | High | Customer list/detail requests could resolve out of order and show an older selection. An eligibility lookup failure previously failed the whole profile load. | Fixed with request sequencing and a separate eligibility-unavailable state. |
@@ -51,7 +53,7 @@ This report is committed separately. **No database migration was added or applie
 | 01: whole-repository audit and all critical/high resolutions | **NOT IMPLEMENTED** | The targeted review does not cover every repository path or close the critical architecture gaps. |
 | 02: portable disposable database smoke tests | **VERIFIED** | Node runner passed 23 migrations, synthetic fixture, import compensation, and knowledge history; database dropped. |
 | 02: complete authorization, ownership, consent, concurrency, callback database suite | **NOT IMPLEMENTED** | The original PowerShell runner remains blocked. The new smoke runner does not include those suites. |
-| 03: tenant, user, agent daily/monthly budgets, atomic reservations, settlement, expiry, idempotency, kill switch, audit | **NOT IMPLEMENTED** | No tenant model or pre-provider budget admission exists. |
+| 03: company, department, agent, and model budgets; atomic reservations, settlement, expiry, idempotency, kill switch, audit | **NOT IMPLEMENTED** | No department model or pre-provider budget admission exists. |
 | 04: durable provider jobs, polling, retry/backoff, dead letter, stuck/recording recovery | **NOT IMPLEMENTED** | Existing Milestone 01 callback persistence/replay remains; provider polling capability was not established. |
 | 05: source-linked versioned customer memory, corrections, contradictions, retention, audit | **NOT IMPLEMENTED** | Existing single-row memory remains; UI labels it unverified. |
 | 06: asynchronous structured extraction, validation, incremental recovery, model-independent interface | **NOT IMPLEMENTED** | No extraction worker or persisted evidence schema was added. |
@@ -79,10 +81,10 @@ This report is committed separately. **No database migration was added or applie
 
 ## Security, concurrency, and external validation limits
 
-Existing mocked callback tests passed, but tenant isolation, role/ownership behavior, recording access, consent-withdrawal races, concurrent AI budget admission, and full database authorization tests were not rerun or validated against an authorized isolated Supabase staging copy. No production or real provider integration was exercised. The existing Milestone 01 protections must be reviewed in staging before rollout; this report does not certify them.
+Existing mocked callback tests passed, but internal department/ownership behavior, recording access, consent-withdrawal races, concurrent AI budget admission, and full database authorization tests were not rerun or validated against an authorized isolated Supabase staging copy. No production or real provider integration was exercised. The existing Milestone 01 protections must be reviewed in staging before rollout; this report does not certify them.
 
 ## Rollback and readiness
 
 Revert this branch's commits in reverse order to restore `codex/milestone-015-02`. There are no new schema migrations or live data changes to undo. Keep the original customer/call/consent/knowledge history; do not delete records to roll back application code. The disposable smoke database was already dropped.
 
-**Production readiness: blocked. Milestone 03 readiness: blocked.** Complete the tenant and AI budget design, evidence-backed memory and extraction storage, provider reconciliation contract, full typed SDK migration, authorized staging database tests, authenticated browser tests, and actual screenshots before declaring Milestone 02 complete.
+**Production readiness: blocked. Milestone 03 readiness: blocked.** Complete internal department and AI budget design, evidence-backed memory and extraction storage, provider reconciliation contract, full typed SDK migration, authorized staging database tests, authenticated browser tests, and actual screenshots before declaring Milestone 02 complete.

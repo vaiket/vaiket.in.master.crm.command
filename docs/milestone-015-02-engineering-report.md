@@ -1,5 +1,7 @@
 # Vaiket CRM Command — Milestone 01.5 / 02 engineering report
 
+> Architecture correction (2026-12-27): Vaiket CRM Command serves one internal organization. References to tenant budgets or tenant isolation in earlier revisions of this report are superseded by company-wide, department, agent, and model usage governance. Version control retains the earlier wording for traceability.
+
 ## Status
 
 **Partial implementation; not ready for Milestone 03 or production rollout.** This work started from Milestone 01 commit `7d18557` on the dedicated `codex/milestone-015-02` review branch. No production deployment, live migration, live call, or customer communication was performed.
@@ -36,7 +38,7 @@ An authorized isolated Supabase staging project and approved synthetic telephony
 
 - Customer 360 uses existing customer-linked tables and their current visibility behavior. The UI keeps unsupported channels and intelligence unavailable instead of adding a speculative storage model.
 - Timeline and score logic are pure functions so they can be checked with synthetic data. Customer queries use a 30-row page and bounded related-record queries; details are loaded only for the selected customer.
-- Structured evidence-backed insights, versioned/correctable AI memory, calibrated conversion estimates, human approval records, and tenant budgets require reviewed schema and ownership decisions. They have not been represented as operational features.
+- Structured evidence-backed insights, versioned/correctable AI memory, calibrated conversion estimates, human approval records, and internal AI budgets require reviewed schema and ownership decisions. They have not been represented as operational features.
 - A broad attempt to parameterize all Supabase SDK clients with the generated `Database` type surfaced legacy query and RPC typing errors. That experiment was reverted; the application type-checks and the generated row types remain available. Full SDK adoption remains open.
 
 ## 5. Test evidence
@@ -51,7 +53,7 @@ An authorized isolated Supabase staging project and approved synthetic telephony
 
 ## 6. Security and reliability findings
 
-- The repository has no explicit tenant identity model on the existing lead and usage records. Per-tenant usage budgets and tenant-isolation validation therefore remain undefined pending an approved tenancy design.
+- The repository represents a single internal organization. It has no department model or department-linked usage records, so department budgets and department-level access remain undefined. No tenant model is required.
 - Existing `spending_limits` are provider-wide configuration rows and are not atomic admission reservations. AI budget exhaustion is not a verified enforced gate.
 - Milestone 01 has stored callbacks and local reconciliation, but no verified scheduled provider status poll. Provider state after a missed callback still requires human review.
 - Existing RLS, ownership assignments, and server authorization were not validated against an authorized Supabase staging copy in this work. Their production behavior must not be inferred from the local PostgreSQL test cluster.
@@ -65,7 +67,7 @@ An authorized isolated Supabase staging project and approved synthetic telephony
 ## 8. Remaining blockers
 
 1. Obtain an authorized isolated Supabase staging project or restored copy, with approved synthetic identities and test records. Validate schema, data ownership, policies, storage, and actual browser workflows there.
-2. Define and implement a tenant model before per-tenant budgets or tenant-isolation claims. Add atomic AI cost reservations and settlement before high-volume autonomous AI use.
+2. Define internal department, employee, and AI agent budget ownership. Add company-wide, department, and agent atomic AI cost reservations and settlement before high-volume autonomous AI use.
 3. Resolve generated SDK query/RPC typing across legacy pages and API routes before parameterizing all clients.
 4. Specify and verify a Vobiz status lookup contract and approved synthetic provider setup before implementing provider polling or claiming callback reconciliation complete.
 5. Add source-linked, versioned AI insight and memory records, correction/audit workflow, human recommendation approval, and a calibrated conversion model with outcome data. Existing legacy summaries do not meet that standard.
@@ -83,4 +85,4 @@ None captured. A screenshot of a real customer workspace would disclose live dat
 
 ## 11. Milestone 03 readiness
 
-Not ready. The implemented Customer 360 workspace is a tested foundation, but staging validation, tenant architecture, atomic AI budgets, full typing, provider polling, evidence-backed AI memory, calibrated estimates, browser testing, accessibility evidence, and screenshots remain open.
+Not ready. The implemented Customer 360 workspace is a tested foundation, but staging validation, internal department and budget architecture, atomic AI budgets, full typing, provider polling, evidence-backed AI memory, calibrated estimates, browser testing, accessibility evidence, and screenshots remain open.

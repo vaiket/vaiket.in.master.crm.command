@@ -1,5 +1,7 @@
 # Vaiket CRM
 
+Vaiket CRM Command is a [single-organization internal operating system](docs/internal-crm-architecture.md) for Vaiket employees and Vaiket-operated AI agents.
+
 The supported CRM runtime is Next.js App Router with Supabase authentication, PostgreSQL and RLS. Server routes live in `app/api/`; shared server authorization is in `lib/server/`; the database contract is in `supabase/migrations/`. `lib/supabase/database.types.ts` is generated from the complete migration chain on a disposable local PostgreSQL database.
 
 ## Local application
