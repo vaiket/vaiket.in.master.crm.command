@@ -76,7 +76,7 @@ The local PostgreSQL bootstrap emulates Supabase auth roles and RLS. It does not
 ## Rollback and rollout
 
 1. Before staging or production application, capture a database backup and record the current deployment commit, RLS policies, grants, and ownership distribution. Review migrations in filename order and test them against a restored staging copy.
-2. If application behavior fails before migrations are applied, restore the previous application release. The current workspace changes are uncommitted; preserve this report and diff before discarding them.
+2. If application behavior fails before migrations are applied, restore the previous application release. The milestone implementation is committed on `codex/milestone-01`; retain its report and commit for review.
 3. If migrations have been applied, keep the new tables and historical rows. Restore the previous application release only after verifying its API calls against the new, stricter grants. Use a reviewed **forward compensation migration** for any policy or grant change that must be rolled back. Do not drop call attempts, consent events, import rows, or knowledge versions to roll back a release.
 4. Keep dialing disabled during rollback and reconcile any active/unconfirmed call against the provider before another attempt.
 
