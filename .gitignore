@@ -6,6 +6,7 @@
 .next-dev/
 .next-ui/
 .runtime/
+supabase/.temp/
 node_modules/
 backups/
 *.tsbuildinfo
