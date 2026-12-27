@@ -15,6 +15,7 @@
     "test:unit": "node --import tsx --test tests/unit/*.test.ts",
     "test:api": "node --import tsx --test tests/integration/*.test.ts",
     "test:db": "powershell -NoProfile -File tests/run-db-tests.ps1",
+    "test:db:smoke": "node scripts/run-db-smoke.mjs",
     "test": "npm run test:vobiz-media && npm run test:vobiz-ai-stream && npm run test:vobiz-call-start && npm run test:unit && npm run test:api"
   },
   "dependencies": {
