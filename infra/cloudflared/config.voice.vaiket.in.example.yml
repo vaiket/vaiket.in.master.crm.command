@@ -1,0 +1,8 @@
+# Copy to the user's Cloudflare config directory after creating a named tunnel.
+tunnel: <TUNNEL_UUID>
+credentials-file: C:\Users\<WINDOWS_USER>\.cloudflared\<TUNNEL_UUID>.json
+protocol: http2
+ingress:
+  - hostname: voice.vaiket.in
+    service: http://127.0.0.1:8787
+  - service: http_status:404

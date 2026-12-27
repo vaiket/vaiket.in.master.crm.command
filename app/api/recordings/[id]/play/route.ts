@@ -1,0 +1,4 @@
+import { NextResponse } from "next/server";
+import { createClient } from "../../../../../lib/supabase/server";
+import { getRecordingUrl } from "../../../../../lib/tigris/server";
+export async function GET(_:Request,{params}:{params:Promise<{id:string}>}){try{const {id}=await params;const supabase=await createClient();const {data:{user}}=await supabase.auth.getUser();if(!user)return NextResponse.json({error:"Unauthorized"},{status:401});const {data,error}=await supabase.from("recordings").select("object_key,status").eq("id",id).single();if(error||!data)return NextResponse.json({error:"Recording not found"},{status:404});if(data.status!=="ready"||!data.object_key)return NextResponse.json({error:"Recording is not ready"},{status:409});return NextResponse.json({url:await getRecordingUrl(data.object_key)});}catch(error){return NextResponse.json({error:error instanceof Error?error.message:"Unable to create secure recording URL"},{status:500});}}

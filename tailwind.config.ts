@@ -1,0 +1,4 @@
+import type { Config } from "tailwindcss";
+const token = (name: string) => `rgb(var(--${name}) / <alpha-value>)`;
+const config: Config = { darkMode: ["class"], content: ["./app/**/*.{ts,tsx}", "./components/**/*.{ts,tsx}"], theme: { extend: { colors: { ink: token("ink"), muted: token("muted"), line: token("line"), paper: token("paper"), accent: token("accent"), onaccent: token("onaccent"), navy: token("navy"), panel: token("panel"), violet: token("violet"), danger: token("danger"), success: token("success"), warning: token("warning") }, fontFamily: { sans: ["var(--font-inter)", "var(--font-devanagari)", "ui-sans-serif", "sans-serif"], mono: ["var(--font-geist-mono)", "ui-monospace", "monospace"] }, boxShadow: { soft: "0 4px 18px rgba(15,23,42,.07)" } } }, plugins: [require("tailwindcss-animate")] };
+export default config;
