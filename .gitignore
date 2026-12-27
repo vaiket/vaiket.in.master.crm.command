@@ -3,6 +3,7 @@
 !.env.example
 !**/.env.example
 .next/
+.next-dev/
 .next-ui/
 .runtime/
 node_modules/
