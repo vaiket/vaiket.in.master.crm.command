@@ -40,6 +40,9 @@ export default function CustomersPage() {
   const searchRef = useRef<HTMLInputElement>(null);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
+  const [city, setCity] = useState("");
+  const [debouncedCity, setDebouncedCity] = useState("");
+  const [phoneFilter, setPhoneFilter] = useState<"all" | "has" | "missing">("all");
   const [status, setStatus] = useState("all");
   const [page, setPage] = useState(1);
   const [customers, setCustomers] = useState<CustomerListItem[]>([]);
@@ -60,14 +63,14 @@ export default function CustomersPage() {
   const [savingFollowUp, setSavingFollowUp] = useState(false);
 
   useEffect(() => {
-    const timer = window.setTimeout(() => setDebouncedSearch(search), 300);
+    const timer = window.setTimeout(() => { setDebouncedSearch(search); setDebouncedCity(city); }, 300);
     return () => window.clearTimeout(timer);
-  }, [search]);
+  }, [search, city]);
 
   const refreshList = useCallback(async () => {
     setListLoading(true);
     try {
-      const result = await listCustomers(client, debouncedSearch, status, page);
+      const result = await listCustomers(client, debouncedSearch, status, page, { city: debouncedCity, phone: phoneFilter });
       setCustomers(result.items);
       setTotal(result.total);
       setSelectedId(current => current && result.items.some(item => item.id === current) ? current : result.items[0]?.id ?? null);
@@ -75,7 +78,7 @@ export default function CustomersPage() {
     } catch (error) {
       setListError(error instanceof Error ? error.message : "Customer list unavailable");
     } finally { setListLoading(false); }
-  }, [client, debouncedSearch, status, page]);
+  }, [client, debouncedSearch, debouncedCity, phoneFilter, status, page]);
 
   const refreshDetail = useCallback(async (id: string) => {
     setDetailLoading(true);
@@ -155,7 +158,7 @@ export default function CustomersPage() {
 
     <div className="grid min-h-[calc(100dvh-12rem)] grid-cols-1 xl:grid-cols-[260px_minmax(0,1fr)_300px] 2xl:grid-cols-[300px_minmax(0,1fr)_340px]">
       <aside aria-label="Customer list" className="border-b border-line bg-panel xl:border-b-0 xl:border-r">
-        <div className="border-b border-line p-4"><label htmlFor="customer-search" className="mb-2 block text-xs font-semibold">Find a customer</label><div className="relative"><Search size={15} className="absolute left-3 top-3 text-muted"/><input ref={searchRef} id="customer-search" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder="Search by name" className="input pl-9" aria-keyshortcuts="Control+K Meta+K"/></div><div className="mt-3 flex items-center gap-2"><label htmlFor="customer-status" className="text-xs text-muted">Stage</label><select id="customer-status" value={status} onChange={event => { setStatus(event.target.value); setPage(1); }} className="input py-2 text-xs">{statuses.map(item => <option key={item} value={item}>{titleCase(item)}</option>)}</select></div><p className="mt-3 text-[11px] text-muted">{total} visible customers · Ctrl K to search</p></div>
+        <div className="border-b border-line p-4"><label htmlFor="customer-search" className="mb-2 block text-xs font-semibold">Find a customer</label><div className="relative"><Search size={15} className="absolute left-3 top-3 text-muted"/><input ref={searchRef} id="customer-search" value={search} onChange={event => { setSearch(event.target.value); setPage(1); }} placeholder="Search by name" className="input pl-9" aria-keyshortcuts="Control+K Meta+K"/></div><div className="mt-3 flex items-center gap-2"><label htmlFor="customer-status" className="text-xs text-muted">Stage</label><select id="customer-status" value={status} onChange={event => { setStatus(event.target.value); setPage(1); }} className="input py-2 text-xs">{statuses.map(item => <option key={item} value={item}>{titleCase(item)}</option>)}</select></div><details className="mt-3 rounded-lg border border-line bg-paper p-3"><summary className="cursor-pointer text-xs font-medium">More filters</summary><label htmlFor="customer-city" className="mt-3 block text-[11px] text-muted">City</label><input id="customer-city" value={city} onChange={event => { setCity(event.target.value); setPage(1); }} placeholder="Filter by city" className="input mt-1 py-2 text-xs"/><label htmlFor="customer-phone-filter" className="mt-3 block text-[11px] text-muted">Phone record</label><select id="customer-phone-filter" value={phoneFilter} onChange={event => { setPhoneFilter(event.target.value as "all" | "has" | "missing"); setPage(1); }} className="input mt-1 py-2 text-xs"><option value="all">Any</option><option value="has">Phone present</option><option value="missing">Phone missing</option></select></details><p className="mt-3 text-[11px] text-muted">{total} visible customers · Ctrl K to search</p></div>
         <div className="crm-scroll max-h-[420px] overflow-y-auto xl:max-h-[calc(100dvh-21rem)]" role="listbox" aria-label="Customers" tabIndex={0} onKeyDown={event => { if (event.key === "ArrowDown" || event.key === "ArrowUp") { event.preventDefault(); moveSelection(event.key === "ArrowDown" ? 1 : -1); } }}>
           {listLoading ? <div className="flex items-center gap-2 p-6 text-xs text-muted"><Loader2 size={15} className="animate-spin"/>Loading customers…</div> : listError ? <div role="alert" className="p-5 text-xs text-danger"><CircleAlert size={17} className="mb-2"/>{listError}<button onClick={() => void refreshList()} className="mt-3 block underline">Try again</button></div> : !customers.length ? <div className="p-6 text-center text-xs text-muted"><Users size={22} className="mx-auto mb-3"/>No customers match this view.</div> : customers.map(item => <button key={item.id} type="button" role="option" aria-selected={item.id === selectedId} onClick={() => setSelectedId(item.id)} className={`w-full border-b border-line px-4 py-3 text-left transition-colors ${item.id === selectedId ? "bg-accent/10" : "hover:bg-paper"}`}><span className="flex items-start gap-3"><span className="grid h-9 w-9 shrink-0 place-items-center rounded-xl bg-violet/10 text-xs font-semibold text-accent">{(item.name || "?").slice(0, 2).toUpperCase()}</span><span className="min-w-0 flex-1"><span className="block truncate text-sm font-medium">{item.name || "Unnamed customer"}</span><span className="mt-0.5 block truncate text-[11px] text-muted">{item.company || item.phone || "No company or phone"}</span></span><ChevronRight size={14} className="mt-2 shrink-0 text-muted"/></span><span className="ml-12 mt-2 inline-flex rounded-full bg-paper px-2 py-0.5 text-[10px] text-muted">{titleCase(item.status)}</span></button>)}
         </div>

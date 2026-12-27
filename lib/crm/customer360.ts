@@ -36,7 +36,8 @@ function checked<T>(result: { data: T | null; error: { message: string } | null 
   return result.data as T;
 }
 
-export async function listCustomers(client: Client, search: string, status: string, page: number) {
+export async function listCustomers(client: Client, search: string, status: string, page: number,
+  filters: { city?: string; phone?: "all" | "has" | "missing" } = {}) {
   const safePage = Math.max(1, Math.min(page, 10000));
   const pageSize = 30;
   let query = client.from("leads")
@@ -45,6 +46,9 @@ export async function listCustomers(client: Client, search: string, status: stri
     .range((safePage - 1) * pageSize, safePage * pageSize - 1);
   if (search.trim()) query = query.ilike("name", `%${search.trim().slice(0, 80)}%`);
   if (status !== "all") query = query.eq("status", status);
+  if (filters.city?.trim()) query = query.ilike("city", `%${filters.city.trim().slice(0, 60)}%`);
+  if (filters.phone === "has") query = query.not("phone", "is", null).neq("phone", "");
+  if (filters.phone === "missing") query = query.or("phone.is.null,phone.eq.");
   const result = await query;
   return { items: checked(result, "Customers") as CustomerListItem[], total: result.count ?? 0, pageSize };
 }
