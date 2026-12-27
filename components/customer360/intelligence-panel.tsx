@@ -1,5 +1,6 @@
 "use client";
 
+import React from "react";
 import { FileText, Sparkles } from "lucide-react";
 import type { CustomerDetail } from "../../lib/crm/customer360";
 import { calculateLeadScore, recommendNextAction } from "../../lib/crm/intelligence";
