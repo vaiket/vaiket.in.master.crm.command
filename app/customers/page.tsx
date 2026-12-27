@@ -4,13 +4,14 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import {
   AudioLines, CalendarClock, ChevronLeft, ChevronRight, CircleAlert, Clock3,
   FileText, Headphones, Loader2, MessageSquareText, Phone, RefreshCw,
-  Search, ShieldCheck, Sparkles, UserRound, Users,
+  Search, ShieldCheck, UserRound, Users,
 } from "lucide-react";
 import { createClient } from "../../lib/supabase/client";
 import {
-  customerTimeline, leadScore, listCustomers, loadCustomer,
+  customerTimeline, listCustomers, loadCustomer,
   type CustomerDetail, type CustomerListItem, type CustomerTimelineItem,
 } from "../../lib/crm/customer360";
+import { IntelligencePanel } from "../../components/customer360/intelligence-panel";
 
 const statuses = ["all", "new", "contacted", "interested", "qualified", "converted", "unqualified"];
 const date = (value: string | null | undefined) => value ? new Date(value).toLocaleString() : "Not recorded";
@@ -38,6 +39,9 @@ function crmMetadataField(value: unknown, key: string): string {
 export default function CustomersPage() {
   const client = useMemo(() => createClient(), []);
   const searchRef = useRef<HTMLInputElement>(null);
+  const listRequest = useRef(0);
+  const detailRequest = useRef(0);
+  const selectedIdRef = useRef<string | null>(null);
   const [search, setSearch] = useState("");
   const [debouncedSearch, setDebouncedSearch] = useState("");
   const [city, setCity] = useState("");
@@ -68,19 +72,23 @@ export default function CustomersPage() {
   }, [search, city]);
 
   const refreshList = useCallback(async () => {
+    const request = ++listRequest.current;
     setListLoading(true);
     try {
       const result = await listCustomers(client, debouncedSearch, status, page, { city: debouncedCity, phone: phoneFilter });
+      if (request !== listRequest.current) return;
       setCustomers(result.items);
       setTotal(result.total);
       setSelectedId(current => current && result.items.some(item => item.id === current) ? current : result.items[0]?.id ?? null);
       setListError("");
     } catch (error) {
+      if (request !== listRequest.current) return;
       setListError(error instanceof Error ? error.message : "Customer list unavailable");
-    } finally { setListLoading(false); }
+    } finally { if (request === listRequest.current) setListLoading(false); }
   }, [client, debouncedSearch, debouncedCity, phoneFilter, status, page]);
 
   const refreshDetail = useCallback(async (id: string) => {
+    const request = ++detailRequest.current;
     setDetailLoading(true);
     setDetail(null);
     setActiveCallId(null);
@@ -88,16 +96,18 @@ export default function CustomersPage() {
     setAudioError("");
     try {
       const result = await loadCustomer(client, id);
+      if (request !== detailRequest.current || selectedIdRef.current !== id) return;
       if (!result) throw new Error("Customer unavailable or access denied.");
       setDetail(result);
       setDetailError("");
     } catch (error) {
+      if (request !== detailRequest.current || selectedIdRef.current !== id) return;
       setDetailError(error instanceof Error ? error.message : "Customer unavailable");
-    } finally { setDetailLoading(false); }
+    } finally { if (request === detailRequest.current) setDetailLoading(false); }
   }, [client]);
 
   useEffect(() => { void refreshList(); }, [refreshList]);
-  useEffect(() => { if (selectedId) void refreshDetail(selectedId); else setDetail(null); }, [selectedId, refreshDetail]);
+  useEffect(() => { selectedIdRef.current = selectedId; if (selectedId) void refreshDetail(selectedId); else { detailRequest.current += 1; setDetail(null); setDetailLoading(false); } }, [selectedId, refreshDetail]);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === "k") {
@@ -109,7 +119,6 @@ export default function CustomersPage() {
   }, []);
 
   const timeline = detail ? customerTimeline(detail) : [];
-  const score = detail ? leadScore(detail) : null;
   const activeCall = detail?.calls.find(call => call.id === activeCallId);
   const activeTranscript = detail?.transcripts.find(item => item.call_history_id === activeCallId);
   const activeRecording = detail?.recordings.find(item => item.call_history_id === activeCallId);
@@ -139,7 +148,7 @@ export default function CustomersPage() {
       if (error) throw error;
       setFollowUpTitle(""); setFollowUpDue("");
       setFollowUpNotice("Follow-up scheduled for human review. No message or call was sent.");
-      await refreshDetail(detail.lead.id);
+      if (selectedIdRef.current === detail.lead.id) await refreshDetail(detail.lead.id);
     } catch (error) { setFollowUpNotice(error instanceof Error ? error.message : "Unable to schedule follow-up"); }
     finally { setSavingFollowUp(false); }
   };
@@ -169,17 +178,20 @@ export default function CustomersPage() {
         {detailLoading ? <div className="flex min-h-80 items-center justify-center gap-2 text-sm text-muted"><Loader2 size={18} className="animate-spin"/>Loading customer profile…</div> : detailError ? <div role="alert" className="m-6 rounded-xl border border-danger/30 bg-danger/5 p-5 text-sm text-danger">{detailError}<button onClick={() => selectedId && void refreshDetail(selectedId)} className="mt-3 block underline">Retry</button></div> : !detail ? <div className="grid min-h-80 place-items-center p-8 text-center text-sm text-muted">Select a customer to see their history.</div> : <>
           <div className="border-b border-line bg-panel p-5 sm:p-7"><div className="flex flex-wrap items-start justify-between gap-4"><div><div className="flex items-center gap-2 text-[11px] uppercase tracking-wider text-muted"><UserRound size={13}/>Customer profile · {detail.lead.id.slice(0, 8)}</div><h2 className="mt-2 text-2xl font-semibold tracking-tight">{detail.lead.name}</h2><p className="mt-1 text-sm text-muted">{detail.business?.company_name || detail.lead.company || "Company not recorded"}</p></div><span className="rounded-full border border-accent/25 bg-accent/10 px-3 py-1 text-xs font-medium text-accent">{titleCase(detail.lead.status)}</span></div><div className="mt-5 flex flex-wrap gap-2 text-xs"><span className="rounded-lg border border-line bg-paper px-3 py-2"><Phone size={13} className="mr-2 inline text-accent"/>{detail.lead.phone || "Phone not recorded"}</span><span className="rounded-lg border border-line bg-paper px-3 py-2">{detail.lead.email || "Email not recorded"}</span><span className="rounded-lg border border-line bg-paper px-3 py-2">{detail.business?.city || detail.lead.city || "Location not recorded"}</span></div></div>
           <div className="space-y-5 p-5 sm:p-7">
-            <div className={`rounded-xl border p-4 ${detail.eligibility?.eligible ? "border-success/25 bg-success/5" : "border-warning/25 bg-warning/5"}`}><div className="flex items-center gap-2 text-sm font-medium"><ShieldCheck size={17}/>{detail.eligibility?.eligible ? "Call eligibility: currently allowed" : "Call eligibility: blocked or unverified"}</div><p className="mt-1 text-xs text-muted">{detail.eligibility ? titleCase(detail.eligibility.reason) : "No callable phone or eligibility result"}. The database rechecks eligibility at call admission; this view does not initiate calls.</p></div>
+            <div className={`rounded-xl border p-4 ${detail.eligibility?.eligible ? "border-success/25 bg-success/5" : "border-warning/25 bg-warning/5"}`}><div className="flex items-center gap-2 text-sm font-medium"><ShieldCheck size={17}/>{detail.eligibility?.eligible ? "Call eligibility: currently allowed" : "Call eligibility: blocked or unverified"}</div><p className="mt-1 text-xs text-muted">{detail.eligibilityError ? `Eligibility check unavailable: ${detail.eligibilityError}` : detail.eligibility ? titleCase(detail.eligibility.reason) : "No callable phone or eligibility result"}. The database rechecks eligibility at call admission; this view does not initiate calls.</p></div>
             <div className="grid gap-3 sm:grid-cols-3"><MiniStat label="Interactions" value={timeline.length} icon={<MessageSquareText size={16}/>}/><MiniStat label="Calls" value={detail.calls.length} icon={<Phone size={16}/>}/><MiniStat label="Open follow-ups" value={detail.followUps.filter(item => !item.completed_at).length} icon={<CalendarClock size={16}/>}/></div>
             <div className="rounded-xl border border-line bg-panel p-5"><h3 className="text-sm font-semibold">Customer context</h3><p className="mt-1 text-xs text-muted">Recorded CRM fields only; missing values remain unknown.</p><div className="mt-4 grid gap-4 text-xs sm:grid-cols-2"><Fact label="Requirements or notes" value={detail.lead.notes || detail.business?.notes || "Not recorded"}/><Fact label="Budget" value={crmMetadataField(detail.lead.metadata, "budget")}/><Fact label="Preferences" value={crmMetadataField(detail.lead.metadata, "preferences")}/><Fact label="Objections" value={crmMetadataField(detail.lead.metadata, "objections")}/><Fact label="Category" value={detail.business?.category || detail.lead.category || "Not recorded"}/><Fact label="Contacts" value={detail.contacts.length ? detail.contacts.map(item => `${item.display_name} (${item.contact_role})`).join(", ") : "No linked contacts"}/><Fact label="Phone preferences" value={detail.phones.length ? detail.phones.map(item => `${item.phone_normalized}: ${item.do_not_contact ? "do not contact" : item.consented_to_call ? "consent recorded" : "consent not recorded"}`).join(" · ") : "No linked business phones"}/></div>{detail.duplicateCandidates.length > 0 && <p className="mt-4 rounded-lg bg-warning/10 p-3 text-xs text-warning">{detail.duplicateCandidates.length} duplicate identity candidate(s) await human review. No records were merged.</p>}</div>
             <div className="rounded-xl border border-line bg-panel p-5"><div className="flex items-center justify-between gap-3"><div><h3 className="text-sm font-semibold">Interaction timeline</h3><p className="mt-1 text-xs text-muted">Chronological CRM events. Showing the latest {timeline.length} loaded events.</p></div><Clock3 size={17} className="text-muted"/></div>{timeline.length ? <div className="mt-5 space-y-0">{timeline.map(item => <TimelineEntry key={item.id} item={item} onCall={() => { setActiveCallId(item.callId ?? null); setAudioUrl(""); setAudioError(""); }}/>)}</div> : <div className="mt-5 rounded-lg border border-dashed border-line p-7 text-center text-xs text-muted">No interaction history has been recorded for this customer.</div>}</div>
-            {activeCall && <div className="rounded-xl border border-line bg-panel p-5"><div className="flex items-center gap-2"><Headphones size={17} className="text-accent"/><h3 className="text-sm font-semibold">Call evidence</h3></div><p className="mt-2 text-xs text-muted">{date(activeCall.started_at)} · {activeCall.outcome} · {activeCall.duration_seconds}s</p><div className="mt-4">{activeRecording?.status === "ready" ? <button type="button" onClick={() => void openRecording(activeRecording.id)} className="rounded-lg border border-line bg-paper px-3 py-2 text-xs font-medium hover:border-accent"><AudioLines size={14} className="mr-2 inline"/>Load recording</button> : <p className="text-xs text-muted">Recording unavailable or still processing.</p>}{audioError && <p role="alert" className="mt-2 text-xs text-danger">{audioError}</p>}{audioUrl && <audio controls src={audioUrl} onTimeUpdate={event => setAudioTime(event.currentTarget.currentTime)} className="mt-3 w-full" aria-label="Customer call recording"/>}</div><div className="mt-5 border-t border-line pt-4"><h4 className="text-xs font-semibold">Transcript</h4>{segments.length ? <div className="mt-3 max-h-72 space-y-2 overflow-y-auto">{segments.map((segment, index) => <p key={`${index}-${segment.start}`} className={`rounded-lg px-3 py-2 text-xs leading-relaxed ${audioUrl && audioTime >= segment.start && audioTime < segment.end ? "bg-accent/15 text-ink" : "bg-paper text-muted"}`}><span className="mr-2 font-mono text-[10px]">{segment.start.toFixed(1)}s</span>{segment.text}</p>)}</div> : <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-muted">{activeTranscript?.transcript || activeCall.transcript || "No transcript recorded."}</p>}</div></div>}
+            {activeCall && <div id="call-evidence" className="rounded-xl border border-line bg-panel p-5"><div className="flex items-center gap-2"><Headphones size={17} className="text-accent"/><h3 className="text-sm font-semibold">Call evidence</h3></div><p className="mt-2 text-xs text-muted">{date(activeCall.started_at)} · {activeCall.outcome} · {activeCall.duration_seconds}s</p><div className="mt-4">{activeRecording?.status === "ready" ? <button type="button" onClick={() => void openRecording(activeRecording.id)} className="rounded-lg border border-line bg-paper px-3 py-2 text-xs font-medium hover:border-accent"><AudioLines size={14} className="mr-2 inline"/>Load recording</button> : <p className="text-xs text-muted">Recording unavailable or still processing.</p>}{audioError && <p role="alert" className="mt-2 text-xs text-danger">{audioError}</p>}{audioUrl && <audio controls src={audioUrl} onTimeUpdate={event => setAudioTime(event.currentTarget.currentTime)} className="mt-3 w-full" aria-label="Customer call recording"/>}</div><div className="mt-5 border-t border-line pt-4"><h4 className="text-xs font-semibold">Transcript</h4>{segments.length ? <div className="mt-3 max-h-72 space-y-2 overflow-y-auto">{segments.map((segment, index) => <p key={`${index}-${segment.start}`} className={`rounded-lg px-3 py-2 text-xs leading-relaxed ${audioUrl && audioTime >= segment.start && audioTime < segment.end ? "bg-accent/15 text-ink" : "bg-paper text-muted"}`}><span className="mr-2 font-mono text-[10px]">{segment.start.toFixed(1)}s</span>{segment.text}</p>)}</div> : <p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed text-muted">{activeTranscript?.transcript || activeCall.transcript || "No transcript recorded."}</p>}</div></div>}
             <div className="rounded-xl border border-line bg-panel p-5"><div className="flex items-center gap-2"><CalendarClock size={17} className="text-accent"/><h3 className="text-sm font-semibold">Schedule human follow-up</h3></div><p className="mt-1 text-xs text-muted">Creates a task only. A person must review eligibility before contacting the customer.</p><form onSubmit={event => void saveFollowUp(event)} className="mt-4 grid gap-3 sm:grid-cols-[1fr_190px_auto]"><label className="text-xs"><span className="mb-1 block text-muted">Task</span><input required maxLength={160} value={followUpTitle} onChange={event => setFollowUpTitle(event.target.value)} placeholder="Review customer needs" className="input"/></label><label className="text-xs"><span className="mb-1 block text-muted">Due</span><input required type="datetime-local" value={followUpDue} onChange={event => setFollowUpDue(event.target.value)} className="input"/></label><button disabled={savingFollowUp} className="self-end rounded-lg bg-accent px-4 py-3 text-xs font-medium text-onaccent disabled:opacity-50">{savingFollowUp ? "Saving…" : "Schedule"}</button></form>{followUpNotice && <p role="status" className="mt-3 text-xs text-muted">{followUpNotice}</p>}</div>
           </div>
         </>}
       </section>
 
-      <aside aria-label="Intelligence and recommendations" className="bg-panel p-5 sm:p-6 xl:border-l xl:border-line"><div className="flex items-center gap-2"><span className="grid h-9 w-9 place-items-center rounded-xl bg-accent/10 text-accent"><Sparkles size={17}/></span><div><h2 className="text-sm font-semibold">Intelligence</h2><p className="text-[11px] text-muted">Sources and uncertainty shown</p></div></div>{detail ? <div className="mt-6 space-y-5"><div className="rounded-xl border border-line bg-paper p-4"><p className="text-[11px] uppercase tracking-wider text-muted">Transparent lead score</p><p className="mt-2 text-3xl font-semibold">{score?.score ?? "—"}<span className="ml-1 text-sm font-normal text-muted">{score?.score == null ? "insufficient evidence" : "/ 100"}</span></p><p className="mt-2 text-xs text-muted">Deterministic CRM signal score; not a conversion probability.</p>{score?.factors.map(factor => <div key={factor.label} className="mt-3 border-t border-line pt-3 text-xs"><div className="flex justify-between"><span className="font-medium">{factor.label}</span><span className="text-accent">+{factor.points}</span></div><p className="mt-1 text-muted">{factor.evidence}</p></div>)}</div><div className="rounded-xl border border-line bg-paper p-4"><p className="text-[11px] uppercase tracking-wider text-muted">Conversion estimate</p><p className="mt-2 text-sm font-medium">Unavailable</p><p className="mt-1 text-xs text-muted">No calibrated outcome model or confidence interval is deployed.</p></div><div className="rounded-xl border border-line bg-paper p-4"><p className="text-[11px] uppercase tracking-wider text-muted">Prior AI summaries</p>{detail.analyses.filter(item => item.summary).length ? detail.analyses.filter(item => item.summary).slice(0, 3).map(item => <details key={item.id} className="mt-3 border-t border-line pt-3"><summary className="cursor-pointer text-xs font-medium">Call {item.call_history_id.slice(0, 8)} · {date(item.created_at)}</summary><p className="mt-2 whitespace-pre-wrap text-xs leading-relaxed">{item.summary}</p><p className="mt-2 text-[11px] text-muted">Source: call {item.call_history_id} · Model: {item.model || "unknown"} · Confidence: {item.confidence == null ? "unavailable" : `${Math.round(Number(item.confidence) * 100)}%`}. Legacy analysis; review against transcript.</p></details>) : <p className="mt-2 text-xs text-muted">No AI summary with source evidence is stored.</p>}</div><div className="rounded-xl border border-line bg-paper p-4"><p className="text-[11px] uppercase tracking-wider text-muted">Next best action</p><p className="mt-2 text-sm font-medium">Review customer history</p><p className="mt-1 text-xs text-muted">Schedule a human follow-up if needed. Eligibility must be checked again when communication is attempted.</p></div><div className="rounded-xl border border-line bg-paper p-4"><p className="text-[11px] uppercase tracking-wider text-muted">Memory and channels</p><p className="mt-2 text-xs text-muted">{detail.memory?.summary ? "Legacy memory exists without versioned evidence; verify before relying on it." : "No customer memory recorded."}</p><p className="mt-3 text-xs text-muted">WhatsApp and email history are unavailable until those channels are connected and recorded.</p></div></div> : <div className="mt-8 text-center text-xs text-muted"><FileText size={24} className="mx-auto mb-3"/>Select a customer to inspect evidence.</div>}</aside>
+      <IntelligencePanel detail={detail} onOpenCall={(callId) => {
+        setActiveCallId(callId); setAudioUrl(""); setAudioError("");
+        window.requestAnimationFrame(() => document.getElementById("call-evidence")?.scrollIntoView({ behavior: "smooth", block: "start" }));
+      }}/>
     </div>
   </main>;
 }

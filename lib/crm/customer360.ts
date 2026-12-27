@@ -29,6 +29,7 @@ export type CustomerDetail = {
   memory: Row<"customer_memory"> | null;
   activity: Row<"lead_activity_events">[];
   eligibility: { eligible: boolean; reason: string } | null;
+  eligibilityError: string | null;
 };
 
 function checked<T>(result: { data: T | null; error: { message: string } | null }, label: string): T {
@@ -84,8 +85,7 @@ export async function loadCustomer(client: Client, leadId: string): Promise<Cust
     conversationIds.length ? client.from("conversation_messages").select("*").in("conversation_id", conversationIds).order("created_at", { ascending: false }).limit(150) : Promise.resolve({ data: [], error: null }),
   ]);
 
-  if (eligibilityResult.error) throw new Error(`Communication eligibility: ${eligibilityResult.error.message}`);
-  const eligibility = eligibilityResult.data as { eligible: boolean; reason: string } | null;
+  const eligibility = eligibilityResult.error ? null : eligibilityResult.data as { eligible: boolean; reason: string } | null;
   const recordings = checked(recordingsResult, "Recordings") as Row<"recordings">[];
   const linkedRecordings = checked(linkedRecordingsResult, "Linked recordings") as Row<"recordings">[];
   return {
@@ -104,6 +104,7 @@ export async function loadCustomer(client: Client, leadId: string): Promise<Cust
     memory: checked(memoryResult, "Customer memory") as Row<"customer_memory"> | null,
     activity: checked(activityResult, "Activity") as Row<"lead_activity_events">[],
     eligibility,
+    eligibilityError: eligibilityResult.error?.message ?? null,
   };
 }
 
@@ -127,28 +128,4 @@ export function customerTimeline(detail: CustomerDetail): CustomerTimelineItem[]
   }));
   return [...calls, ...messages, ...followUps, ...activity]
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
-}
-
-export function leadScore(detail: CustomerDetail) {
-  const factors: { label: string; points: number; evidence: string }[] = [];
-  if (detail.lead.status === "converted") {
-    return { score: 100 as number | null, factors: [{ label: "Conversion recorded", points: 100, evidence: "Lead status: converted" }] };
-  }
-  if (detail.lead.status === "unqualified") {
-    return { score: 0 as number | null, factors: [{ label: "Unqualified outcome", points: 0, evidence: "Lead status: unqualified" }] };
-  }
-  if (["interested", "qualified"].includes(detail.lead.status)) {
-    factors.push({ label: "Pipeline progress", points: detail.lead.status === "qualified" ? 30 : 18, evidence: `Lead status: ${detail.lead.status}` });
-  }
-  if (detail.calls.some(call => call.duration_seconds >= 60)) {
-    factors.push({ label: "Completed conversation", points: 20, evidence: "At least one call lasted 60 seconds" });
-  }
-  if (detail.messages.some(message => message.sender === "customer")) {
-    factors.push({ label: "Customer replied", points: 15, evidence: "Customer message in conversation history" });
-  }
-  if (detail.followUps.some(item => !item.completed_at)) {
-    factors.push({ label: "Next step scheduled", points: 10, evidence: "Open follow-up" });
-  }
-  if (!factors.length) return { score: null as number | null, factors };
-  return { score: Math.min(100, factors.reduce((sum, factor) => sum + factor.points, 0)), factors };
 }
