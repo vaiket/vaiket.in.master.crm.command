@@ -1,6 +1,7 @@
 \set ON_ERROR_STOP on
 -- Execute after security_calls.sql on the disposable database.
 insert into auth.users(id,raw_user_meta_data) values ('10000000-0000-4000-8000-000000000003','{}');
+insert into public.profiles(id,full_name,role) values ('10000000-0000-4000-8000-000000000003','Other synthetic agent','agent');
 insert into public.recordings(call_history_id,lead_id,direction,status)
   select id,lead_id,'outgoing','ready' from public.call_history where provider_call_id = 'mock-call-0001';
 insert into public.call_campaigns(id,name,status) values ('50000000-0000-4000-8000-000000000001','Local queue test','paused');

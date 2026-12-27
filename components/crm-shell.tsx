@@ -18,10 +18,10 @@ const groups: { id: string; label: string; items: NavItem[] }[] = [
     { label: "Dashboard", href: "/", icon: LayoutDashboard },
     { label: "Leads", href: "/leads", icon: Users },
     { label: "Customer 360°", href: "/customers", icon: Users },
-    { label: "Contacts", href: "/contacts", icon: Users },
-    { label: "Sales Pipeline", href: "/sales-pipeline", icon: BriefcaseBusiness },
+    { label: "Contacts (planned)", href: "/contacts", icon: Users },
+    { label: "Sales Pipeline (planned)", href: "/sales-pipeline", icon: BriefcaseBusiness },
     { label: "Smart Lists", href: "/smart-lists", icon: ListFilter },
-    { label: "Follow-ups", href: "/follow-ups", icon: CalendarClock },
+    { label: "Follow-ups (planned)", href: "/follow-ups", icon: CalendarClock },
   ] },
   { id: "ai", label: "AI & calling", items: [
     { label: "AI Agents", href: "/ai-agents", icon: Bot },
@@ -36,12 +36,12 @@ const groups: { id: string; label: string; items: NavItem[] }[] = [
     { label: "WhatsApp", href: "/whatsapp", icon: MessageCircle },
     { label: "Knowledge Base", href: "/knowledge-base", icon: FileText },
     { label: "Knowledge Editor", href: "/knowledge-base/editor", icon: FileText },
-    { label: "Analytics", href: "/analytics", icon: Activity },
-    { label: "Integrations", href: "/integrations", icon: Settings2 },
+    { label: "Analytics (planned)", href: "/analytics", icon: Activity },
+    { label: "Integrations (planned)", href: "/integrations", icon: Settings2 },
   ] },
 ];
 
-const allItems: NavItem[] = [...groups.flatMap((group) => group.items), { label: "Settings", href: "/settings", icon: Settings2 }, { label: "Profile", href: "/profile", icon: Users }];
+const allItems: NavItem[] = [...groups.flatMap((group) => group.items), { label: "Settings (planned)", href: "/settings", icon: Settings2 }, { label: "Profile", href: "/profile", icon: Users }];
 
 export function CrmShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -102,7 +102,7 @@ export function CrmShell({ children }: { children: ReactNode }) {
           <div className="flex min-w-0 items-center gap-2 text-sm"><span className="hidden text-muted sm:inline">Workspace</span><ChevronRight size={14} className="hidden text-muted sm:inline" /><span className="truncate font-medium">{pageTitle}</span></div>
         </div>
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
-          <div className="relative mr-2 hidden w-48 md:block xl:w-64"><Search size={15} className="absolute left-3 top-2.5 text-muted" aria-hidden="true" /><input aria-label="Search CRM" placeholder="Search CRM…" className="input h-9 py-1.5 pl-9" /></div>
+          <div className="relative mr-2 hidden w-48 md:block xl:w-64"><Search size={15} className="absolute left-3 top-2.5 text-muted" aria-hidden="true" /><input aria-label="Search CRM (planned)" placeholder="Search CRM (planned)" className="input h-9 py-1.5 pl-9" disabled /></div>
           <ThemeSwitch />
           <AccountMenu />
         </div>

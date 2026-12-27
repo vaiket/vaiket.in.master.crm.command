@@ -1,7 +1,10 @@
+import { readJsonBody } from "@/lib/server/request-body";
 import { NextResponse } from "next/server";
 import { ProviderError, recordUsage, respondWithGroq, respondWithOpenAI } from "../../../../lib/ai/providers";
 import { retrieveAgentKnowledge } from "../../../../lib/ai/knowledge";
 import { isAuthError, requireStaff } from "../../../../lib/server/auth";
+import { rateLimit } from "../../../../lib/server/rate-limit";
+import { withAiBudgetActor } from "../../../../lib/ai/budget";
 
 type Message = { role: "system" | "user" | "assistant"; content: string };
 
@@ -20,8 +23,13 @@ function boundedHistory(messages: Message[], limit = 6000): Message[] {
 export async function POST(request: Request) {
   const staff = await requireStaff();
   if (isAuthError(staff)) return staff;
+  return withAiBudgetActor(staff.userId, async () => {
+  const limited = rateLimit(`ai:respond:${staff.userId}`, 30);
+  if (limited) return limited;
   const client = staff.client;
-  const body = await request.json().catch(() => null) as { agentId?: string; conversationId?: string; messages?: Message[] } | null;
+  const parsedBody = await readJsonBody(request, 65_536);
+  if (parsedBody.error) return parsedBody.error;
+  const body = parsedBody.data as { agentId?: string; conversationId?: string; messages?: Message[] } | null;
   const uuid = /^[0-9a-f]{8}-[0-9a-f-]{27,}$/i;
   if (!body?.agentId || !uuid.test(body.agentId) || !Array.isArray(body.messages) || !body.messages.length
     || body.messages.length > 20 || !body.messages.every((message) => message && ["user", "assistant"].includes(message.role)
@@ -36,14 +44,14 @@ export async function POST(request: Request) {
     if (!session) return NextResponse.json({ error: "Browser test session not found." }, { status: 404 });
   }
   const { data: agent, error: agentError } = await client.from("ai_agents").select("id,system_prompt,model,llm_provider,knowledge_base,conversation_rules,conversation_goal,greeting,language,master_instructions,master_instructions_required").eq("id", body.agentId).eq("active", true).single();
-  if (agentError) return NextResponse.json({ error: agentError.message, code: "agent_configuration_unavailable", stage: "agent_lookup", providerAttempted: false }, { status: 503 });
+  if (agentError) return NextResponse.json({ error: "The request could not be completed.", code: "agent_configuration_unavailable", stage: "agent_lookup", providerAttempted: false }, { status: 503 });
   if (!agent) return NextResponse.json({ error: "Agent not found.", code: "agent_not_found", stage: "agent_lookup", providerAttempted: false }, { status: 404 });
   const latestUserMessage = [...body.messages].reverse().find((message) => message.role === "user");
   let knowledge;
   try {
     knowledge = await retrieveAgentKnowledge({ agentId: agent.id, query: latestUserMessage?.content || "", language: agent.language, provider: agent.llm_provider, model: agent.model, userId: staff.userId });
   } catch (error) {
-    const message = error instanceof Error ? error.message : "Knowledge retrieval failed.";
+    const message = "Knowledge retrieval failed.";
     return NextResponse.json({ error: message, code: "knowledge_retrieval_failed", stage: "knowledge_retrieval", providerAttempted: false }, { status: 503 });
   }
   const context = [
@@ -86,6 +94,7 @@ export async function POST(request: Request) {
     }
     const failure = error;
     await recordUsage({ provider: failure.provider === "openai" ? "openai" : "groq", operation: "conversation_response", units: 0, unitType: "tokens", latencyMs: Date.now() - started, status: "error", errorCode: failure.code });
-    return NextResponse.json({ error: failure.message, provider: failure.provider, code: failure.code, upstreamStatus: failure.details.upstreamStatus, retryAfterMs: failure.details.retryAfterMs, rateLimitHeaders: failure.details.rateLimitHeaders, attempts: failure.details.attempts }, { status: failure.status, headers: failure.details.retryAfterMs ? { "Retry-After": String(Math.ceil(failure.details.retryAfterMs / 1000)) } : undefined });
+    return NextResponse.json({ error: "AI response failed.", provider: failure.provider, code: /^[a-z0-9_]{1,60}$/i.test(failure.code) ? failure.code : "provider_error", upstreamStatus: failure.details.upstreamStatus, retryAfterMs: failure.details.retryAfterMs, attempts: failure.details.attempts }, { status: failure.status, headers: failure.details.retryAfterMs ? { "Retry-After": String(Math.ceil(failure.details.retryAfterMs / 1000)) } : undefined });
   }
+  });
 }

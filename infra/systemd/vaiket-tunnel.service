@@ -1,0 +1,23 @@
+[Unit]
+Description=Vaiket named Cloudflare Tunnel
+Wants=network-online.target vaiket-crm.service vaiket-voice.service
+After=network-online.target vaiket-crm.service vaiket-voice.service
+
+[Service]
+Type=simple
+User=vaiket-tunnel
+Group=vaiket-tunnel
+ExecStart=/usr/local/bin/cloudflared --config /etc/cloudflared/vaiket.yml tunnel run
+Restart=always
+RestartSec=5s
+TimeoutStopSec=20s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vaiket-tunnel
+
+[Install]
+WantedBy=multi-user.target

@@ -1,3 +1,4 @@
+import { readJsonBody } from "@/lib/server/request-body";
 import { NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
 import { createAdminClient } from "../../../../../lib/supabase/admin";
@@ -12,7 +13,9 @@ function authorized(request: Request) {
 
 export async function POST(request: Request) {
   if (!authorized(request)) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
-  const body = await request.json().catch(() => null) as { callId?: string; conversationId?: string; eventType?: string; details?: Record<string, unknown> } | null;
+  const parsedBody = await readJsonBody(request, 65_536);
+  if (parsedBody.error) return parsedBody.error;
+  const body = parsedBody.data as { callId?: string; conversationId?: string; eventType?: string; details?: Record<string, unknown> } | null;
   const allowed = new Set(["media_started", "media_diagnostics", "barge_in", "barge_in_during_processing", "media_closed"]);
   if (!body?.callId || !body.conversationId || !body.eventType || !allowed.has(body.eventType)) return NextResponse.json({ error: "Invalid media event." }, { status: 400 });
   if (JSON.stringify(body.details ?? {}).length > 6000) return NextResponse.json({ error: "Media diagnostics are too large." }, { status: 413 });

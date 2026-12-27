@@ -1,9 +1,17 @@
+import { readJsonBody } from "@/lib/server/request-body";
 import { NextResponse } from "next/server";
 import { timingSafeEqual } from "node:crypto";
+import { randomUUID } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createAdminClient } from "../../../../../lib/supabase/admin";
-import { respondWithGroq, transcribeWithGroq } from "../../../../../lib/ai/providers";
-import { getTtsProvider } from "../../../../../lib/ai/tts";
+import { recordUsage, respondWithGroq, transcribeWithGroq } from "../../../../../lib/ai/providers";
+import { getTtsProvider, resolveSarvamSpeaker } from "../../../../../lib/ai/tts";
+import { acquireSarvamCall, closeSarvamCall } from "../../../../../lib/ai/sarvam-call-pool";
+import { createVoiceAudioStream } from "../../../../../lib/ai/voice-audio-stream";
+import { rateLimit } from "../../../../../lib/server/rate-limit";
+import { reserveAiBudget, sarvamCostUsd, settleAiBudget, withAiBudgetActor } from "../../../../../lib/ai/budget";
+import { deliverVoiceTurns, enqueueVoiceTurn, stableVoiceTurnId } from "../../../../../lib/telephony/voice-turn-spool";
+import { voiceNowMs, voiceTraceDurations, type VoiceTrace } from "../../../../../lib/telephony/voice-trace";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -11,12 +19,26 @@ export const maxDuration = 120;
 type Admin = NonNullable<ReturnType<typeof createAdminClient>>;
 type AgentConfig = { id: string; name: string; active: boolean; system_prompt: string; master_instructions: string | null; language: string; voice: string | null; voice_name: string | null; greeting: string | null; conversation_goal: string | null; conversation_rules: string[] | null; capture_transcript: boolean | null; allow_interruptions: boolean | null };
 type ConversationMessage = { sender: string; content: string };
-type TurnBody = { audio?: string; callId?: string; agentId?: string; conversationId?: string; greeting?: boolean; simulate?: boolean; streamAudio?: boolean; preload?: boolean; cleanup?: boolean; aiRetryAttempts?: number };
+type TurnBody = { audio?: string; callId?: string; agentId?: string; conversationId?: string; turnId?: string; edgeTrace?: { lastSpeechFrame?: number; endOfTurn?: number }; greeting?: boolean; simulate?: boolean; streamAudio?: boolean; preload?: boolean; cleanup?: boolean; aiRetryAttempts?: number };
+let turnDeliveryStarted = false;
+function scheduleTurnDelivery() {
+  if (!turnDeliveryStarted) {
+    turnDeliveryStarted = true;
+    const timer = setInterval(() => { void deliverVoiceTurns().catch(() => console.error("Voice turn spool scan failed.")); }, 30_000);
+    timer.unref?.();
+  }
+  void deliverVoiceTurns().catch(() => console.error("Voice turn spool scan failed."));
+}
 const AGENT_CACHE_TTL_MS = 60000;
 const CONTEXT_CACHE_TTL_MS = 10 * 60 * 1000;
 const agentCache = new Map<string, { expiresAt: number; value: AgentConfig }>();
 const agentInflight = new Map<string, Promise<AgentConfig | null>>();
 const contextCache = new Map<string, { expiresAt: number; value: ConversationMessage[] }>();
+function evictExpiredAndOldest<T>(cache: Map<string, { expiresAt: number; value: T }>, maxEntries: number) {
+  const now = Date.now();
+  for (const [key, entry] of cache) if (entry.expiresAt <= now) cache.delete(key);
+  while (cache.size > maxEntries) cache.delete(cache.keys().next().value!);
+}
 
 function authorized(request: Request) {
   const expected = process.env.VOBIZ_EDGE_SECRET ?? "";
@@ -38,6 +60,7 @@ async function loadAgent(admin: Admin, agentId: string) {
       if (error || !data?.active) return null;
       const value = data as AgentConfig;
       agentCache.set(agentId, { expiresAt: Date.now() + AGENT_CACHE_TTL_MS, value });
+      evictExpiredAndOldest(agentCache, 100);
       return value;
     })();
     agentInflight.set(agentId, pending);
@@ -53,12 +76,14 @@ async function loadConversationContext(admin: Admin, conversationId: string) {
   const { data } = await admin.from("conversation_messages").select("sender,content").eq("conversation_id", conversationId).order("created_at", { ascending: true }).limit(30);
   const value = (data ?? []) as ConversationMessage[];
   contextCache.set(conversationId, { expiresAt: Date.now() + CONTEXT_CACHE_TTL_MS, value });
+  evictExpiredAndOldest(contextCache, 200);
   return value;
 }
 
 function rememberMessages(conversationId: string, additions: ConversationMessage[]) {
   const current = contextCache.get(conversationId)?.value ?? [];
   contextCache.set(conversationId, { expiresAt: Date.now() + CONTEXT_CACHE_TTL_MS, value: [...current, ...additions].slice(-30) });
+  evictExpiredAndOldest(contextCache, 200);
 }
 
 function languageCodeFor(language: string) {
@@ -71,19 +96,17 @@ function sarvamCostInr(characters: number, model: string) {
   return Math.max(0, characters * (Number.isFinite(rate) ? rate : defaultRate) / 1000);
 }
 
-async function streamGreeting(input: { admin: Admin; agent: AgentConfig; callId: string; conversationId: string; text: string; routeStarted: number; agentLoadMs: number }) {
-  const { admin, agent, callId, conversationId, text, routeStarted, agentLoadMs } = input;
+async function streamGreeting(input: { agent: AgentConfig; callId: string; conversationId: string; turnId: string; text: string; routeStarted: number; agentLoadMs: number }) {
+  const { agent, callId, conversationId, turnId, text, routeStarted, agentLoadMs } = input;
   const model = process.env.SARVAM_TTS_MODEL === "bulbul:v3" ? "bulbul:v3" as const : "bulbul:v4-flash" as const;
   const tts = await getTtsProvider().stream({ text, languageCode: languageCodeFor(agent.language), speaker: agent.voice_name || agent.voice || undefined, sampleRate: 8000, model, codec: "mulaw", deferUsage: true });
   if (tts.codec !== "mulaw" || tts.sampleRate !== 8000 || !tts.contentType.includes("mulaw")) throw new Error("Sarvam greeting must be 8 kHz μ-law audio.");
   const latency = { totalMs: Date.now() - routeStarted, agentLoadMs, sttMs: null, llmMs: null, llmFirstTokenMs: null, ttsMs: tts.latencyMs, contextLoadMs: null, firstAudioByteMs: null, streaming: 1 };
-  try {
-    await persistTurn(admin, { callId, conversationId, agent, text: "", responseText: text, language: null, greeting: true, provider: "sarvam-tts-http-stream" });
-    await persistLatencyAndCost(admin, { callId, conversationId, agentId: agent.id, latency, sttCostUsd: 0, llmCostUsd: 0, sarvamCost: sarvamCostInr(text.length, model), sarvamCurrency: "INR", sttSeconds: 0, promptTokens: 0, completionTokens: 0, ttsCharacters: text.length });
-  } catch (error) {
-    await tts.body.cancel().catch(() => undefined);
-    throw error;
-  }
+  const persistence = enqueueVoiceTurn({ id: turnId, kind: "assistant", callId, conversationId, text: agent.capture_transcript === false ? "" : text,
+    greeting: true, captureTranscript: agent.capture_transcript !== false, provider: "sarvam-tts-http-stream",
+    latency, cost: { sttSeconds: 0, sttUsd: 0, llmUsd: 0, sarvamInr: sarvamCostInr(text.length, model), promptTokens: 0, completionTokens: 0, ttsCharacters: text.length } });
+  try { await persistence; scheduleTurnDelivery(); rememberMessages(conversationId, [{ sender: "ai", content: text }]); }
+  catch (error) { await tts.body.cancel().catch(() => undefined); throw error; }
   return new Response(tts.body, { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store", "x-vobiz-audio-codec": "mulaw", "x-vobiz-sample-rate": "8000", "x-vobiz-latency": Buffer.from(JSON.stringify(latency)).toString("base64url"), "x-vobiz-allow-interruptions": String(agent.allow_interruptions !== false) } });
 }
 
@@ -137,55 +160,71 @@ async function persistLatencyAndCost(admin: Admin, input: { callId: string; conv
 }
 
 async function streamLlmReply(input: {
-  admin: Admin; agent: AgentConfig; callId: string; conversationId: string; messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
-  text: string; language: string | null; sttMs: number; sttCostUsd: number; sttSeconds: number; agentLoadMs: number; contextLoadMs: number; routeStarted: number; aiRetryAttempts: number;
+  agent: AgentConfig; callId: string; conversationId: string; turnId: string; messages: Array<{ role: "system" | "user" | "assistant"; content: string }>;
+  text: string; language: string | null; sttMs: number; sttCostUsd: number; sttSeconds: number; agentLoadMs: number; contextLoadMs: number; routeStarted: number; aiRetryAttempts: number; signal: AbortSignal; trace: VoiceTrace;
 }) {
-  const { admin, agent, callId, conversationId, messages, text, language, sttMs, sttCostUsd, sttSeconds, agentLoadMs, contextLoadMs, routeStarted, aiRetryAttempts } = input;
-  const customerPersistence = agent.capture_transcript === false ? Promise.resolve() : (async () => {
-    const [message, event] = await Promise.all([
-      admin.from("conversation_messages").insert({ conversation_id: conversationId, sender: "customer", content: text, provider: "groq-whisper", external_id: callId }),
-      admin.from("call_events").insert({ event_type: "vobiz.transcript", payload: { CallUUID: callId, conversationId, speaker: "customer", text, language } }),
-    ]);
-    if (message.error || event.error) throw new Error("Could not persist customer transcript.");
-    rememberMessages(conversationId, [{ sender: "customer", content: text }]);
-  })();
-  void customerPersistence.catch(() => undefined);
-  const answer = await respondWithGroq(messages, "openai/gpt-oss-20b", { deferUsage: true, maxAttempts: aiRetryAttempts });
-  const responseText = answer.text.trim();
-  if (!responseText) throw new Error("The AI returned an empty response.");
+  const { agent, callId, conversationId, turnId, messages, text, language, sttMs, sttCostUsd, sttSeconds, agentLoadMs, contextLoadMs, routeStarted, aiRetryAttempts, signal, trace } = input;
   const model = process.env.SARVAM_TTS_MODEL === "bulbul:v3" ? "bulbul:v3" as const : "bulbul:v4-flash" as const;
-  const tts = await getTtsProvider().stream({
-    text: responseText, languageCode: languageCodeFor(agent.language), speaker: agent.voice_name || agent.voice || undefined,
-    sampleRate: 8000, model, codec: "mulaw", deferUsage: true,
-  });
-  if (tts.codec !== "mulaw" || tts.sampleRate !== 8000 || !tts.contentType.includes("mulaw")) {
-    await tts.body.cancel().catch(() => undefined);
-    throw new Error("Sarvam reply must be 8 kHz μ-law audio.");
-  }
+  const customerPersistence = agent.capture_transcript === false ? Promise.resolve() : enqueueVoiceTurn({
+    id: stableVoiceTurnId(turnId, "customer"), kind: "customer", callId, conversationId, text,
+    language, captureTranscript: true, provider: "groq-whisper" });
+  void customerPersistence.catch(() => undefined);
+  rememberMessages(conversationId, [{ sender: "customer", content: text }]);
+  const reservation = await reserveAiBudget("sarvam", "text_to_speech_stream", sarvamCostUsd(2500, model) * 1.5);
+  const streamStarted = Date.now();
+  let assistantQueued = false;
+  let audio: Awaited<ReturnType<typeof createVoiceAudioStream<Awaited<ReturnType<typeof respondWithGroq>>>>>;
   try {
-    await customerPersistence;
-    await persistAssistant(admin, { callId, conversationId, agent, responseText, provider: "groq-gpt-oss-20b-sarvam-http-stream" });
-    const latency: Record<string, number | null> = {
-      totalMs: Date.now() - routeStarted, agentLoadMs, sttMs, llmMs: answer.latencyMs,
-      llmFirstTokenMs: answer.firstTokenLatencyMs, ttsMs: tts.latencyMs, contextLoadMs, firstAudioByteMs: null,
-    };
-    latency.pipelineOverheadMs = Math.max(0, Number(latency.totalMs) - sttMs - answer.latencyMs - tts.latencyMs);
-    await persistLatencyAndCost(admin, {
-      callId, conversationId, agentId: agent.id, latency, sttCostUsd,
-      llmCostUsd: answer.costUsd, sarvamCost: sarvamCostInr(responseText.length, model), sarvamCurrency: "INR",
-      sttSeconds, promptTokens: answer.usage?.prompt_tokens ?? 0, completionTokens: answer.usage?.completion_tokens ?? 0,
-      ttsCharacters: responseText.length,
+    audio = await createVoiceAudioStream({
+      signal,
+      openTts: (onAudio, ttsSignal) => acquireSarvamCall({ callId, model,
+        languageCode: languageCodeFor(agent.language), speaker: resolveSarvamSpeaker(model, agent.voice_name || agent.voice || undefined),
+      }, onAudio, ttsSignal),
+      runLlm: (onDelta, llmSignal) => respondWithGroq(messages, "openai/gpt-oss-20b", { deferUsage: true, maxAttempts: aiRetryAttempts,
+        onDelta, signal: llmSignal, onRequest: () => { trace.llmRequest = voiceNowMs(); },
+        onFirstToken: () => { if (!trace.llmFirstToken) trace.llmFirstToken = voiceNowMs(); } }),
+      onTrace: stage => { if (stage === "first_tts_phrase") trace.firstTtsPhrase = voiceNowMs(); else trace.firstAudio = voiceNowMs(); },
+      onLlmComplete: async answer => {
+        const responseText = answer.text.trim();
+        if (!responseText) throw new Error("The AI returned an empty response.");
+        await enqueueVoiceTurn({ id: stableVoiceTurnId(turnId, "assistant"), kind: "assistant", callId, conversationId,
+          text: agent.capture_transcript === false ? "" : responseText, captureTranscript: agent.capture_transcript !== false, provider: "groq-gpt-oss-20b-sarvam-ws",
+          latency: { totalMs: Date.now() - routeStarted, agentLoadMs, llmMs: answer.latencyMs,
+            ttsMs: null, contextLoadMs,
+            firstTtsPhraseMs: trace.firstTtsPhrase ? trace.firstTtsPhrase - (trace.endOfTurn ?? trace.sttRequest) : null,
+            firstAudioByteMs: trace.firstAudio ? trace.firstAudio - (trace.endOfTurn ?? trace.sttRequest) : null,
+            ...voiceTraceDurations(trace) }, trace,
+          cost: { sttSeconds, sttUsd: sttCostUsd, llmUsd: answer.costUsd, sarvamInr: sarvamCostInr(responseText.length, model),
+            promptTokens: answer.usage?.prompt_tokens ?? 0, completionTokens: answer.usage?.completion_tokens ?? 0, ttsCharacters: responseText.length } });
+        assistantQueued = true;
+        rememberMessages(conversationId, [{ sender: "ai", content: responseText }]);
+        scheduleTurnDelivery();
+      },
+      onLlmPartial: async partial => {
+        if (assistantQueued || agent.capture_transcript === false) return;
+        await enqueueVoiceTurn({ id: stableVoiceTurnId(turnId, "assistant"), kind: "assistant", callId, conversationId,
+          text: partial, captureTranscript: true, provider: "groq-gpt-oss-20b-sarvam-ws-partial" });
+        assistantQueued = true;
+        scheduleTurnDelivery();
+      },
     });
   } catch (error) {
-    await tts.body.cancel().catch(() => undefined);
+    await settleAiBudget(reservation, 0, false);
     throw error;
   }
-  return new Response(tts.body, {
+  try { await customerPersistence; scheduleTurnDelivery(); }
+  catch (error) { audio.cancel(); await settleAiBudget(reservation, 0, false); throw error; }
+  void audio.completion.then(async answer => {
+    await settleAiBudget(reservation, sarvamCostUsd(answer.text.length, model), true);
+    void recordUsage({ provider: "sarvam", operation: "text_to_speech_stream", units: answer.text.length, unitType: "characters",
+      latencyMs: Date.now() - streamStarted, status: "success", costUsd: sarvamCostUsd(answer.text.length, model) }).catch(() => undefined);
+  }, async () => { await settleAiBudget(reservation, 0, false); });
+  return new Response(audio.body, {
     headers: {
       "Content-Type": "application/octet-stream", "Cache-Control": "no-store", "x-vobiz-audio-codec": "mulaw",
       "x-vobiz-sample-rate": "8000", "x-vobiz-latency": Buffer.from(JSON.stringify({
-        totalMs: Date.now() - routeStarted, agentLoadMs, sttMs, llmMs: answer.latencyMs,
-        llmFirstTokenMs: answer.firstTokenLatencyMs, ttsMs: tts.latencyMs, contextLoadMs, firstAudioByteMs: null, streaming: 1,
+        totalMs: Date.now() - routeStarted, agentLoadMs, llmMs: null,
+        ttsMs: null, contextLoadMs, ...voiceTraceDurations(trace), trace, streaming: 1,
       })).toString("base64url"), "x-vobiz-allow-interruptions": String(agent.allow_interruptions !== false),
     },
   });
@@ -193,10 +232,22 @@ async function streamLlmReply(input: {
 export async function POST(request: Request) {
   const routeStarted = Date.now();
   if (!authorized(request)) return NextResponse.json({ error: "Unauthorized." }, { status: 401 });
-  const body = await request.json().catch(() => null) as TurnBody | null;
+  const parsedBody = await readJsonBody(request, 12_000_000);
+  if (parsedBody.error) return parsedBody.error;
+  const body = parsedBody.data as (TurnBody & { callId: string; agentId: string }) | null;
   if (!body?.callId || !body.agentId || (!body.greeting && !body.audio && !body.preload && !body.cleanup) || (body.audio?.length ?? 0) > 10_000_000) return NextResponse.json({ error: "Invalid media turn." }, { status: 400 });
+  const turnId = body.turnId && /^[0-9a-f-]{36}$/i.test(body.turnId) ? body.turnId : randomUUID();
+  const trace: VoiceTrace = {};
+  const now = voiceNowMs();
+  for (const stage of ["lastSpeechFrame", "endOfTurn"] as const) {
+    const value = body.edgeTrace?.[stage];
+    if (typeof value === "number" && Number.isFinite(value) && value > now - 300_000 && value <= now + 5_000) trace[stage] = value;
+  }
+  const limited = rateLimit(`media:${body.callId}`, 120);
+  if (limited) return limited;
   if (body.cleanup && body.conversationId) {
     contextCache.delete(body.conversationId);
+    closeSarvamCall(body.callId);
     return NextResponse.json({ cleaned: true });
   }
   if (body.simulate) {
@@ -207,6 +258,13 @@ export async function POST(request: Request) {
 
   const admin = createAdminClient();
   if (!admin) return NextResponse.json({ error: "CRM database is unavailable." }, { status: 503 });
+  let budgetActor: string | null = null;
+  if (body.conversationId) {
+    const { data: attempt, error: attemptError } = await admin.from("call_attempts").select("created_by").eq("conversation_id", body.conversationId).maybeSingle();
+    if (attemptError) return NextResponse.json({ error: "Call ownership could not be verified." }, { status: 503 });
+    budgetActor = attempt?.created_by ?? null;
+  }
+  return withAiBudgetActor(budgetActor, async () => {
   const { agent, loadMs: agentLoadMs } = await loadAgent(admin, body.agentId);
   const aiRetryAttempts = Math.max(1, Math.min(2, Math.floor(Number(body.aiRetryAttempts ?? process.env.VOBIZ_AI_RETRY_ATTEMPTS ?? 1)) || 1));
   if (!agent) return NextResponse.json({ error: "The selected AI agent is unavailable." }, { status: 404 });
@@ -229,7 +287,7 @@ export async function POST(request: Request) {
       const model = process.env.SARVAM_TTS_MODEL === "bulbul:v3" ? "bulbul:v3" as const : "bulbul:v4-flash" as const;
       if (body.streamAudio) {
         if (!body.conversationId) return NextResponse.json({ error: "Conversation ID is required for streamed greeting audio." }, { status: 400 });
-        return await streamGreeting({ admin, agent, callId: body.callId, conversationId: body.conversationId, text: responseText, routeStarted, agentLoadMs });
+        return await streamGreeting({ agent, callId: body.callId, conversationId: body.conversationId, turnId, text: responseText, routeStarted, agentLoadMs });
       }
       const tts = await getTtsProvider().synthesize({ text: responseText, languageCode: languageCodeFor(agent.language), speaker: agent.voice_name || agent.voice || undefined, sampleRate: 24000, model, deferUsage: true });
       const latency: Record<string, number | null> = { totalMs: Date.now() - routeStarted, agentLoadMs, sttMs: null, llmMs: null, llmFirstTokenMs: null, ttsMs: tts.latencyMs, contextLoadMs: Date.now() - contextStarted };
@@ -245,7 +303,9 @@ export async function POST(request: Request) {
     const audioBytes = Buffer.from(body.audio!, "base64");
     const audioFile = new File([audioBytes], "caller.wav", { type: "audio/wav" });
     const sttPrompt = process.env.VOBIZ_STT_PROMPT?.trim() || `${agent.name}; Vaiket; Vaiket ReVibe; seller profile; seller registration; refurbished laptops; product listing; GST; PAN; verification. This is a Hindi and Hinglish phone call. Transcribe exactly what the caller says, preserving English business terms in English. Do not summarize or translate.`;
-    const transcribed = await transcribeWithGroq(audioFile, agent.language || undefined, { deferUsage: true, prompt: sttPrompt, model: process.env.VOBIZ_GROQ_STT_MODEL?.trim() || "whisper-large-v3" });
+    const transcribed = await transcribeWithGroq(audioFile, agent.language || undefined, { deferUsage: true, prompt: sttPrompt,
+      model: process.env.VOBIZ_GROQ_STT_MODEL?.trim() || "whisper-large-v3", onRequest: () => { trace.sttRequest = voiceNowMs(); } });
+    trace.sttComplete = voiceNowMs();
     text = transcribed.text.trim();
     transcribedLanguage = transcribed.language;
     sttMs = transcribed.latencyMs;
@@ -273,7 +333,7 @@ export async function POST(request: Request) {
     if (knowledgeResult.data?.length) messages[0].content += `\n\nApproved knowledge:\n${knowledgeResult.data.map((row: { source_type: string; title: string; content: string }) => `[${row.source_type}] ${row.title}\n${row.content}`).join("\n\n")}`;
     messages.push({ role: "user", content: text });
     if (body.streamAudio && body.conversationId) {
-      return await streamLlmReply({ admin, agent, callId: body.callId, conversationId: body.conversationId, messages, text, language: transcribedLanguage, sttMs: sttMs ?? 0, sttCostUsd, sttSeconds, agentLoadMs, contextLoadMs, routeStarted, aiRetryAttempts });
+      return await streamLlmReply({ agent, callId: body.callId, conversationId: body.conversationId, turnId, messages, text, language: transcribedLanguage, sttMs: sttMs ?? 0, sttCostUsd, sttSeconds, agentLoadMs, contextLoadMs, routeStarted, aiRetryAttempts, signal: request.signal, trace });
     }
 
     const answer = await respondWithGroq(messages, "openai/gpt-oss-20b", { deferUsage: true, maxAttempts: aiRetryAttempts });
@@ -291,6 +351,7 @@ export async function POST(request: Request) {
     }
     return NextResponse.json({ transcript: text, response: responseText, audio: tts.audioContent, audioCodec: tts.codec, sampleRate: tts.sampleRate, contentType: tts.contentType, allowInterruptions: agent.allow_interruptions !== false, latency });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "AI media turn failed." }, { status: 502 });
+    return NextResponse.json({ error: "AI media turn failed." }, { status: 502 });
   }
+  });
 }

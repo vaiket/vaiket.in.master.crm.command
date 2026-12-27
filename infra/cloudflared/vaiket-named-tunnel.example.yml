@@ -1,0 +1,10 @@
+# Review only. Create a named tunnel and DNS routes after deployment approval.
+tunnel: <TUNNEL_UUID>
+credentials-file: /etc/cloudflared/<TUNNEL_UUID>.json
+protocol: http2
+ingress:
+  - hostname: command.vaiket.in
+    service: http://127.0.0.1:3000
+  - hostname: voice.vaiket.in
+    service: http://127.0.0.1:8787
+  - service: http_status:404

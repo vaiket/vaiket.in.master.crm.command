@@ -1,0 +1,23 @@
+[Unit]
+Description=Vaiket durable voice turn delivery
+Wants=network-online.target
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=vaiket-crm
+Group=vaiket
+WorkingDirectory=/opt/vaiket/current
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/vaiket/crm.env
+ExecStart=/opt/vaiket/node-v24.13.0/bin/node --import tsx scripts/deliver-voice-turn-spool.ts
+StateDirectory=vaiket/crm
+StateDirectoryMode=0700
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/vaiket/crm
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vaiket-turn-spool

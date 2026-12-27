@@ -11,7 +11,7 @@ export async function POST() {
   const base = (bases ?? []).find((item) => item.name.trim().toLowerCase() === knowledgeBaseName.toLowerCase());
   if (!base) return NextResponse.json({ error: `The exact “${knowledgeBaseName}” was not found.` }, { status: 409 });
   const { data, error } = await staff.client.rpc("crm_ensure_seller_success", { p_base_id: base.id });
-  if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+  if (error) return NextResponse.json({ error: "The request could not be completed." }, { status: 400 });
   const result = data as { agent: unknown; alreadyExisted: boolean };
   return NextResponse.json({ agent: result.agent, alreadyExisted: result.alreadyExisted, knowledgeBase: base.name },
     { status: result.alreadyExisted ? 200 : 201 });

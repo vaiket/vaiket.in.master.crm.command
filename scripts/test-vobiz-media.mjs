@@ -1,7 +1,9 @@
 import assert from "node:assert/strict";
-import { createHmac } from "node:crypto";
+import { createHash, createHmac } from "node:crypto";
 import { createServer } from "node:http";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { basename, dirname, join, resolve } from "node:path";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
 import WebSocket from "ws";
@@ -9,6 +11,7 @@ import WebSocket from "ws";
 const mediaSecret = "local-simulation-media-secret";
 const edgeSecret = "local-simulation-edge-secret";
 const fixtureIn = await readFile("test-audio/female-hinglish-16khz.wav");
+const fixtureHindi = await readFile("test-audio/male-hindi-16khz.wav");
 const fixtureOut = await readFile("test-audio/sarvam-stream-8khz.wav");
 const turnCalls = [];
 const mediaEvents = [];
@@ -30,7 +33,12 @@ const crm = createServer(async (request, response) => {
   const chunks = []; for await (const chunk of request) chunks.push(chunk);
   const body = JSON.parse(Buffer.concat(chunks).toString());
   if (request.url === "/api/telephony/vobiz/media-event") { mediaEvents.push(body); response.writeHead(200, { "content-type": "application/json" }); response.end('{"stored":true}'); return; }
-  if (request.url === "/api/telephony/vobiz/recording") { recordedAudio = body.audio; response.writeHead(200, { "content-type": "application/json" }); response.end('{"stored":true}'); return; }
+  if (request.url === "/api/telephony/vobiz/recording") {
+    recordedAudio = body.audio;
+    assert.equal(createHash("sha256").update(Buffer.from(body.audio, "base64")).digest("hex"), body.checksumSha256);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ stored: true, checksumSha256: body.checksumSha256 })); return;
+  }
   if (request.url !== "/api/telephony/vobiz/media-turn") { response.writeHead(404); response.end(); return; }
   turnCalls.push(body);
   if (body.preload) { response.writeHead(200, { "content-type": "application/json" }); response.end('{"preloaded":true}'); return; }
@@ -45,9 +53,10 @@ probe.listen(0, "127.0.0.1");
 await once(probe, "listening");
 const edgePort = probe.address().port;
 probe.close(); await once(probe, "close");
+const spoolDir = await mkdtemp(join(tmpdir(), "vaiket-recording-test-"));
 
 const child = spawn(process.execPath, ["node_modules/tsx/dist/cli.mjs", "backend/vobiz-edge/server.ts"], {
-  env: { ...process.env, VOBIZ_EDGE_PORT: String(edgePort), VOBIZ_CRM_INTERNAL_ORIGIN: `http://127.0.0.1:${crmPort}`, VOBIZ_MEDIA_SECRET: mediaSecret, VOBIZ_EDGE_SECRET: edgeSecret, VOBIZ_AUTH_TOKEN: "unused-test-token" },
+  env: { ...process.env, VOBIZ_EDGE_PORT: String(edgePort), VOBIZ_CRM_INTERNAL_ORIGIN: `http://127.0.0.1:${crmPort}`, VOBIZ_RECORDING_SPOOL_DIR: spoolDir, VOBIZ_MEDIA_SECRET: mediaSecret, VOBIZ_EDGE_SECRET: edgeSecret, VOBIZ_AUTH_TOKEN: "unused-test-token", VOBIZ_VAD_END_SILENCE_MS: "600", VOBIZ_VAD_END_MIN_MS: "350", VOBIZ_VAD_END_BASE_MS: "600", VOBIZ_VAD_END_MAX_MS: "850" },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let logs = "";
@@ -66,6 +75,9 @@ function pcmToMuLaw(sample) {
 const pcm = pcmFromWav(fixtureIn, 16000);
 const muLaw = [];
 for (let i = 0; i + 3 < pcm.length; i += 4) muLaw.push(pcmToMuLaw(Math.round(pcm.readInt16LE(i) * 0.08)));
+const hindiPcm = pcmFromWav(fixtureHindi, 16000);
+const hindiMuLaw = [];
+for (let i = 0; i + 3 < hindiPcm.length; i += 4) hindiMuLaw.push(pcmToMuLaw(hindiPcm.readInt16LE(i)));
 const callId = "sim-call-12345678";
 const agentId = "sim-agent-12345678";
 const conversationId = "sim-conversation-12345678";
@@ -116,10 +128,23 @@ for (let offset = 0; offset + 160 < muLaw.length; offset += 160) {
 }
 const speechFrame = Buffer.from(muLaw.slice(loudestOffset, loudestOffset + 160)).toString("base64");
 const firstPlaybackFrames = observed.filter((message) => message.event === "playAudio").length;
-for (let i = 0; i < 18; i++) sendMedia(speechFrame);
+for (let i = 0; i < hindiMuLaw.length; i += 160) {
+  sendMedia(Buffer.from(hindiMuLaw.slice(i, i + 160)).toString("base64"));
+  await new Promise((resolve) => setTimeout(resolve, 1));
+}
 for (let i = 0; i < 45; i++) sendMedia(silence);
 for (let i = 0; i < 150 && observed.filter((message) => message.event === "playAudio").length <= firstPlaybackFrames; i++) await new Promise((resolve) => setTimeout(resolve, 100));
-assert.ok(observed.filter((message) => message.event === "playAudio").length > firstPlaybackFrames, "second response was not played");
+const secondPlaybackFrames = observed.filter((message) => message.event === "playAudio").length;
+assert.ok(secondPlaybackFrames > firstPlaybackFrames, "Hindi response was not played");
+for (let i = 0; i < 18; i++) sendMedia(speechFrame);
+for (let i = 0; i < 45; i++) sendMedia(silence);
+for (let i = 0; i < 150 && observed.filter((message) => message.event === "playAudio").length <= secondPlaybackFrames; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+const thirdPlaybackFrames = observed.filter((message) => message.event === "playAudio").length;
+assert.ok(thirdPlaybackFrames > secondPlaybackFrames, "short acknowledgement response was not played");
+for (let i = 0; i < 35; i++) sendMedia(speechFrame);
+for (let i = 0; i < 45; i++) sendMedia(silence);
+for (let i = 0; i < 150 && observed.filter((message) => message.event === "playAudio").length <= thirdPlaybackFrames; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+assert.ok(observed.filter((message) => message.event === "playAudio").length > thirdPlaybackFrames, "medium acknowledgement response was not played");
 for (let i = 0; i < 8; i++) sendMedia(speechFrame);
 for (let i = 0; i < 20 && !observed.some((message) => message.event === "clearAudio"); i++) await new Promise((resolve) => setTimeout(resolve, 20));
 assert.ok(observed.some((message) => message.event === "clearAudio"), "barge-in did not clear queued playback");
@@ -128,6 +153,8 @@ for (let i = 0; i < 30 && !mediaEvents.some((event) => event.eventType === "medi
 for (let i = 0; i < 60 && !recordedAudio; i++) await new Promise((resolve) => setTimeout(resolve, 50));
 child.kill();
 crm.close();
+if (dirname(resolve(spoolDir)) !== resolve(tmpdir()) || !basename(spoolDir).startsWith("vaiket-recording-test-")) throw new Error("Unexpected recording test directory.");
+await rm(spoolDir, { recursive: true, force: true });
 const finalDiagnostics = mediaEvents.find((event) => event.eventType === "media_diagnostics" && event.details?.reason === "websocket_closed")?.details;
 assert.ok(mediaEvents.some((event) => event.eventType === "media_started" && event.details?.tracks?.includes("inbound")), "inbound track diagnostic missing");
 assert.ok(finalDiagnostics?.inboundFrames > 0, "inbound media frames were not counted");
@@ -137,6 +164,10 @@ assert.ok(finalDiagnostics?.pcmuAllSilenceFrames >= 45, "raw PCMU silence frames
 assert.ok(finalDiagnostics?.speechFrames > 0, "VAD did not detect the attenuated caller audio");
 assert.ok(finalDiagnostics?.speechDuringPlaybackFrames > 0, "caller audio was not processed during AI playback");
 assert.ok(finalDiagnostics?.dispatchedTurns >= 2, "caller audio after playback did not dispatch a second turn");
+const endpointThresholds = mediaEvents.filter((event) => event.eventType === "media_diagnostics" && event.details?.reason === "stt_dispatched").map((event) => event.details?.lastEndpointThresholdMs);
+assert.ok(endpointThresholds.includes(350), `long clean speech did not use the fast endpoint threshold: ${endpointThresholds}`);
+assert.ok(endpointThresholds.includes(850), `short speech did not use the conservative endpoint threshold: ${endpointThresholds}`);
+assert.ok(endpointThresholds.includes(600), `medium-length speech did not use the base endpoint threshold: ${endpointThresholds}`);
 assert.ok(finalDiagnostics?.sequenceGaps === 0 && finalDiagnostics?.chunkGaps === 0, "media sequence or chunk gaps were reported");
 assert.ok(recordedAudio, "consented recording was not posted to the CRM storage endpoint");
 const recording = Buffer.from(recordedAudio, "base64");
@@ -151,4 +182,4 @@ for (let offset = 0; offset + 4 <= audioData.length; offset += 4) {
 }
 assert.ok(inboundPeak > 0, "recorded customer channel is silent");
 assert.ok(outboundPeak > 0, "recorded agent channel is silent");
-console.log(JSON.stringify({ result: "passed", inboundFrames: finalDiagnostics.inboundFrames, speechFrames: finalDiagnostics.speechFrames, speechDuringPlaybackFrames: finalDiagnostics.speechDuringPlaybackFrames, speechDuringProcessingFrames: finalDiagnostics.speechDuringProcessingFrames, speechOnsets: finalDiagnostics.speechOnsets, dispatchedTurns: finalDiagnostics.dispatchedTurns, ignoredTrackFrames: finalDiagnostics.ignoredTrackFrames, rmsPeak: finalDiagnostics.maxRms, vadThreshold: finalDiagnostics.lastThresholdRms, playAudioChunks: finalDiagnostics.playAudioChunks, clearAudioCount: finalDiagnostics.clearAudioCount, sequenceGaps: finalDiagnostics.sequenceGaps, chunkGaps: finalDiagnostics.chunkGaps, recordingBytes: recording.length, recordingSampleRate: recording.readUInt32LE(24), recordingChannels: recording.readUInt16LE(22), inboundPeak, outboundPeak }));
+console.log(JSON.stringify({ result: "passed", syntheticSpeechFixtures: ["Hinglish female", "Hindi male", "short and medium acknowledgements from the Hinglish fixture"], endpointThresholdsMs: endpointThresholds, inboundFrames: finalDiagnostics.inboundFrames, speechFrames: finalDiagnostics.speechFrames, speechDuringPlaybackFrames: finalDiagnostics.speechDuringPlaybackFrames, speechDuringProcessingFrames: finalDiagnostics.speechDuringProcessingFrames, speechOnsets: finalDiagnostics.speechOnsets, dispatchedTurns: finalDiagnostics.dispatchedTurns, ignoredTrackFrames: finalDiagnostics.ignoredTrackFrames, rmsPeak: finalDiagnostics.maxRms, vadThreshold: finalDiagnostics.lastThresholdRms, playAudioChunks: finalDiagnostics.playAudioChunks, clearAudioCount: finalDiagnostics.clearAudioCount, sequenceGaps: finalDiagnostics.sequenceGaps, chunkGaps: finalDiagnostics.chunkGaps, recordingBytes: recording.length, recordingSampleRate: recording.readUInt32LE(24), recordingChannels: recording.readUInt16LE(22), inboundPeak, outboundPeak }));

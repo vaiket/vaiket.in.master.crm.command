@@ -1,0 +1,11 @@
+[Unit]
+Description=Run Vaiket local monitor every minute
+
+[Timer]
+OnBootSec=2min
+OnUnitActiveSec=1min
+Persistent=true
+Unit=vaiket-monitor.service
+
+[Install]
+WantedBy=timers.target

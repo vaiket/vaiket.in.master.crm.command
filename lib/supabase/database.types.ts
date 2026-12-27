@@ -83,6 +83,50 @@ export type Database = { public: { Tables: {
     master_instructions_required?: boolean;
     voice_speed?: number;
   }>;
+  ai_budget_policy: Table<{
+    id: boolean;
+    enabled: boolean;
+    organization_monthly_usd: number;
+    actor_monthly_usd: number;
+    organization_daily_requests: number;
+    actor_daily_requests: number;
+    organization_concurrency: number;
+    actor_concurrency: number;
+    updated_at: string;
+  }, {
+    id?: boolean;
+    enabled?: boolean;
+    organization_monthly_usd?: number;
+    actor_monthly_usd?: number;
+    organization_daily_requests?: number;
+    actor_daily_requests?: number;
+    organization_concurrency?: number;
+    actor_concurrency?: number;
+    updated_at?: string;
+  }>;
+  ai_budget_reservations: Table<{
+    id: string;
+    actor_id: string | null;
+    provider: string;
+    operation: string;
+    reserved_usd: number;
+    actual_usd: number;
+    state: string;
+    created_at: string;
+    expires_at: string;
+    settled_at: string | null;
+  }, {
+    id?: string;
+    actor_id?: string | null;
+    provider: string;
+    operation: string;
+    reserved_usd: number;
+    actual_usd?: number;
+    state?: string;
+    created_at?: string;
+    expires_at: string;
+    settled_at?: string | null;
+  }>;
   ai_knowledge_retrieval_sources: Table<{
     id: string;
     retrieval_id: string;
@@ -595,6 +639,19 @@ export type Database = { public: { Tables: {
     facts?: Json;
     last_synced_at?: string | null;
     updated_at?: string;
+    created_at?: string;
+  }>;
+  employee_provision_events: Table<{
+    id: number;
+    actor_id: string;
+    employee_id: string;
+    assigned_role: "admin" | "manager" | "agent";
+    created_at: string;
+  }, {
+    id?: number;
+    actor_id: string;
+    employee_id: string;
+    assigned_role: "admin" | "manager" | "agent";
     created_at?: string;
   }>;
   follow_ups: Table<{
@@ -1169,8 +1226,19 @@ export type Database = { public: { Tables: {
     enabled?: boolean;
     updated_at?: string;
   }>;
+  vobiz_webhook_receipts: Table<{
+    endpoint: string;
+    nonce_hash: string;
+    payload_hash: string;
+    received_at: string;
+  }, {
+    endpoint: string;
+    nonce_hash: string;
+    payload_hash: string;
+    received_at?: string;
+  }>;
 }; Views: { [_ in never]: never }; Functions: {
-  armor: { Args: { arg0: string; arg1: string[]; arg2: string[] }; Returns: string } | { Args: { arg0: string }; Returns: string };
+  armor: { Args: { arg0: string }; Returns: string } | { Args: { arg0: string; arg1: string[]; arg2: string[] }; Returns: string };
   crm_admit_vobiz_call: { Args: { p_actor_id: string; p_request_id: string; p_phone: string; p_agent_id: string }; Returns: Json };
   crm_append_browser_test_turn: { Args: { p_conversation_id: string; p_agent_id: string; p_user_text: string; p_ai_text: string; p_provider: string; p_latency_ms: number }; Returns: string };
   crm_archive_business_profile: { Args: { p_business_id: string }; Returns: undefined };
@@ -1187,10 +1255,12 @@ export type Database = { public: { Tables: {
   crm_get_or_create_inbound_conversation: { Args: { p_provider: string; p_call_id: string }; Returns: string };
   crm_import_business_dataset: { Args: { p_rows: Json; p_summary: Json; p_mapping: Json; p_file_name: string }; Returns: Json };
   crm_list_businesses: { Args: { p_query?: string; p_city?: string; p_category?: string; p_phone_filter?: string; p_page?: number; p_page_size?: number }; Returns: Json };
+  crm_provision_employee: { Args: { p_actor_id: string; p_employee_id: string; p_full_name: string; p_role: "admin" | "manager" | "agent" }; Returns: undefined };
   crm_reconcile_vobiz_state: { Args: {  }; Returns: Json };
   crm_record_knowledge_retrieval: { Args: { p_agent_id: string; p_query: string; p_language: string; p_provider: string; p_model: string; p_context_chars: number; p_sources: Json }; Returns: string };
   crm_record_vobiz_callback: { Args: { p_event_key: string; p_call_id: string; p_status: string; p_occurred_at: string; p_conversation_id: string; p_payload: Json }; Returns: Json };
   crm_recording_storage_summary: { Args: {  }; Returns: Json };
+  crm_reserve_ai_budget: { Args: { p_actor_id: string; p_provider: string; p_operation: string; p_estimate_usd: number; p_ttl_seconds?: number }; Returns: string };
   crm_save_business_profile: { Args: { p_business_id: string; p_profile: Json; p_phones: Json }; Returns: string };
   crm_save_knowledge_base: { Args: { p_id: string; p_values: Json }; Returns: Json };
   crm_save_knowledge_category: { Args: { p_base_id: string; p_id: string; p_values: Json }; Returns: Json };
@@ -1201,6 +1271,7 @@ export type Database = { public: { Tables: {
   crm_set_agent_knowledge: { Args: { p_agent_id: string; p_scopes: Json; p_instructions?: string; p_required?: boolean }; Returns: Json };
   crm_set_business_phone_consent: { Args: { p_phone_id: string; p_consented: boolean; p_do_not_contact: boolean; p_source: string }; Returns: undefined };
   crm_set_lead_consent: { Args: { p_lead_id: string; p_consented: boolean; p_do_not_contact: boolean; p_source: string }; Returns: undefined };
+  crm_settle_ai_budget: { Args: { p_id: string; p_actual_usd: number; p_succeeded: boolean }; Returns: undefined };
   crm_smart_list_counts: { Args: { p_inactive_days?: number }; Returns: Json };
   crypt: { Args: { arg0: string; arg1: string }; Returns: string };
   dearmor: { Args: { arg0: string }; Returns: string };
@@ -1218,14 +1289,14 @@ export type Database = { public: { Tables: {
   is_staff: { Args: {  }; Returns: boolean };
   pgp_armor_headers: { Args: { arg0: string }; Returns: Json[] };
   pgp_key_id: { Args: { arg0: string }; Returns: string };
-  pgp_pub_decrypt: { Args: { arg0: string; arg1: string; arg2: string }; Returns: string } | { Args: { arg0: string; arg1: string }; Returns: string } | { Args: { arg0: string; arg1: string; arg2: string; arg3: string }; Returns: string };
+  pgp_pub_decrypt: { Args: { arg0: string; arg1: string }; Returns: string } | { Args: { arg0: string; arg1: string; arg2: string }; Returns: string } | { Args: { arg0: string; arg1: string; arg2: string; arg3: string }; Returns: string };
   pgp_pub_decrypt_bytea: { Args: { arg0: string; arg1: string }; Returns: string } | { Args: { arg0: string; arg1: string; arg2: string }; Returns: string } | { Args: { arg0: string; arg1: string; arg2: string; arg3: string }; Returns: string };
   pgp_pub_encrypt: { Args: { arg0: string; arg1: string }; Returns: string } | { Args: { arg0: string; arg1: string; arg2: string }; Returns: string };
-  pgp_pub_encrypt_bytea: { Args: { arg0: string; arg1: string; arg2: string }; Returns: string } | { Args: { arg0: string; arg1: string }; Returns: string };
-  pgp_sym_decrypt: { Args: { arg0: string; arg1: string; arg2: string }; Returns: string } | { Args: { arg0: string; arg1: string }; Returns: string };
-  pgp_sym_decrypt_bytea: { Args: { arg0: string; arg1: string }; Returns: string } | { Args: { arg0: string; arg1: string; arg2: string }; Returns: string };
+  pgp_pub_encrypt_bytea: { Args: { arg0: string; arg1: string }; Returns: string } | { Args: { arg0: string; arg1: string; arg2: string }; Returns: string };
+  pgp_sym_decrypt: { Args: { arg0: string; arg1: string }; Returns: string } | { Args: { arg0: string; arg1: string; arg2: string }; Returns: string };
+  pgp_sym_decrypt_bytea: { Args: { arg0: string; arg1: string; arg2: string }; Returns: string } | { Args: { arg0: string; arg1: string }; Returns: string };
   pgp_sym_encrypt: { Args: { arg0: string; arg1: string }; Returns: string } | { Args: { arg0: string; arg1: string; arg2: string }; Returns: string };
-  pgp_sym_encrypt_bytea: { Args: { arg0: string; arg1: string }; Returns: string } | { Args: { arg0: string; arg1: string; arg2: string }; Returns: string };
+  pgp_sym_encrypt_bytea: { Args: { arg0: string; arg1: string; arg2: string }; Returns: string } | { Args: { arg0: string; arg1: string }; Returns: string };
   retrieve_agent_knowledge: { Args: { p_agent_id: string; p_query?: string; p_max_sources?: number }; Returns: Json[] };
 }; Enums: {
   app_role: "admin" | "manager" | "agent";

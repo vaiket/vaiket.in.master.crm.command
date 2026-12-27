@@ -2,21 +2,27 @@
   "name": "vaiket-ai-crm",
   "version": "0.1.0",
   "private": true,
+  "engines": {
+    "node": "24.13.0"
+  },
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start",
+    "start": "node scripts/check-production-env.mjs && next start",
     "lint": "eslint . --max-warnings=0",
     "vobiz:edge": "tsx backend/vobiz-edge/server.ts",
     "test:vobiz-media": "node scripts/test-vobiz-media.mjs",
+    "test:vobiz-session-limits": "node scripts/test-vobiz-session-limits.mjs",
     "test:vobiz-ai-stream": "tsx scripts/test-vobiz-ai-stream.ts",
     "test:vobiz-live-providers": "node --import tsx scripts/test-vobiz-live-providers.mjs",
     "test:vobiz-call-start": "tsx scripts/test-vobiz-call-start.ts",
-    "test:unit": "node --import tsx --test tests/unit/*.test.ts",
-    "test:api": "node --import tsx --test tests/integration/*.test.ts",
-    "test:db": "powershell -NoProfile -File tests/run-db-tests.ps1",
+    "test:unit": "node scripts/run-tests.mjs unit",
+    "test:api": "node scripts/run-tests.mjs integration",
+    "test:runtime": "node scripts/check-runtime.mjs",
+    "test:db": "node scripts/run-db-smoke.mjs full",
     "test:db:smoke": "node scripts/run-db-smoke.mjs",
-    "test": "npm run test:vobiz-media && npm run test:vobiz-ai-stream && npm run test:vobiz-call-start && npm run test:unit && npm run test:api"
+    "test:backup-restore": "node scripts/test-backup-restore.mjs",
+    "test": "npm run test:runtime && npm run test:vobiz-media && npm run test:vobiz-session-limits && npm run test:vobiz-ai-stream && npm run test:vobiz-call-start && npm run test:unit && npm run test:api"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.716.0",
@@ -44,7 +50,7 @@
     "tailwind-merge": "^2.6.0",
     "tailwindcss-animate": "^1.0.7",
     "ws": "^8.23.4",
-    "xlsx": "^0.18.5"
+    "xlsx": "https://cdn.sheetjs.com/xlsx-0.20.3/xlsx-0.20.3.tgz"
   },
   "devDependencies": {
     "@types/node": "^22.10.5",
@@ -59,5 +65,10 @@
     "tailwindcss": "^3.4.17",
     "tsx": "^4.23.16",
     "typescript": "^5.7.2"
+  },
+  "overrides": {
+    "next": {
+      "postcss": "8.5.23"
+    }
   }
 }

@@ -1,8 +1,11 @@
+import { readFormBody } from "@/lib/server/request-body";
 import { NextResponse } from "next/server";
 import { createHmac } from "node:crypto";
 import { createAdminClient } from "../../../../../lib/supabase/admin";
 import { validVobizSignature } from "../../../../../lib/telephony/vobiz-webhook";
 import { validCallbackContext } from "../../../../../lib/telephony/callback-context";
+import { checkWebhookReplay } from "../../../../../lib/telephony/webhook-replay";
+import { rateLimit } from "../../../../../lib/server/rate-limit";
 
 function escapeXmlAttribute(value: string) {
   return value.replace(/[&<>"']/g, (char) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&apos;" })[char]!);
@@ -10,7 +13,14 @@ function escapeXmlAttribute(value: string) {
 
 export async function POST(request: Request) {
   if (!validVobizSignature(request)) return new NextResponse("Unauthorized", { status: 401 });
-  const form = await request.formData().catch(() => null);
+  const limited = rateLimit("provider:answer", 600);
+  if (limited) return limited;
+  const parsedForm = await readFormBody(request, 32_000);
+  if (parsedForm.error) return parsedForm.error;
+  const form = parsedForm.data;
+  const replay = await checkWebhookReplay(request, "answer", JSON.stringify([...form.entries()]));
+  if (replay === "replay") return new NextResponse("Conflicting callback replay", { status: 409 });
+  if (replay === "unavailable") return new NextResponse("Callback verification unavailable", { status: 503 });
   const callId = String(form?.get("CallUUID") ?? form?.get("call_uuid") ?? "");
   if (!/^[a-zA-Z0-9_-]{8,100}$/.test(callId)) return new NextResponse("Invalid call ID", { status: 400 });
   const query = new URL(request.url).searchParams;
@@ -38,7 +48,7 @@ export async function POST(request: Request) {
     else if (host) mediaUrl = new URL(`wss://${host}/ws`);
     else throw new Error("No public host");
   } catch { return new NextResponse("Media stream endpoint is not configured", { status: 503 }); }
-  if (mediaUrl.protocol !== "wss:" && process.env.NODE_ENV === "production") return new NextResponse("Media stream must use WSS", { status: 503 });
+  if (process.env.NODE_ENV === "production" && (mediaUrl.protocol !== "wss:" || mediaUrl.hostname !== "voice.vaiket.in" || mediaUrl.pathname !== "/ws")) return new NextResponse("Media stream endpoint is invalid", { status: 503 });
   const direction = outgoing ? "outgoing" : "incoming";
   const recordingConsent = outgoing && query.get("recordingConsent") === "true";
   const silenceTimeoutSeconds = Number((outgoing ? query.get("silenceTimeoutSeconds") : null) ?? process.env.VOBIZ_DEFAULT_SILENCE_TIMEOUT_SECONDS ?? 45);
@@ -63,6 +73,7 @@ export async function POST(request: Request) {
   try {
     if (process.env.VOBIZ_STATUS_CALLBACK_URL?.trim()) {
       const callback = new URL(process.env.VOBIZ_STATUS_CALLBACK_URL.trim());
+      if (process.env.NODE_ENV === "production" && (callback.protocol !== "https:" || callback.hostname !== "voice.vaiket.in" || callback.pathname !== "/api/telephony/vobiz/events")) throw new Error("Invalid status callback");
       callback.searchParams.set("conversationId", conversationId);
       streamStatus = ` statusCallbackUrl="${escapeXmlAttribute(callback.toString())}" statusCallbackMethod="POST"`;
     }

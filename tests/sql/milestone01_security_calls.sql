@@ -3,7 +3,9 @@
 insert into auth.users(id,raw_user_meta_data) values
   ('10000000-0000-4000-8000-000000000001','{}'),
   ('10000000-0000-4000-8000-000000000002','{}');
-update public.profiles set role = 'admin' where id = '10000000-0000-4000-8000-000000000001';
+insert into public.profiles(id,full_name,role) values
+  ('10000000-0000-4000-8000-000000000001','Synthetic admin','admin'),
+  ('10000000-0000-4000-8000-000000000002','Synthetic agent','agent');
 insert into public.ai_agents(id,name) values ('20000000-0000-4000-8000-000000000001','Test agent');
 insert into public.leads(id,owner_id,name,company,phone) values
   ('30000000-0000-4000-8000-000000000001','10000000-0000-4000-8000-000000000002','Test one','Local test','+919999999991'),

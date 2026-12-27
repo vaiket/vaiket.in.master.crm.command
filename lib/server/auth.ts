@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { createAdminClient } from "../supabase/admin";
 import { createClient } from "../supabase/server";
+import { rateLimit } from "./rate-limit";
 
 export type StaffRole = "agent" | "manager" | "admin";
 export type StaffContext = {
@@ -20,6 +21,8 @@ export async function requireStaff(allowed: readonly StaffRole[] = ["agent", "ma
   if (error) return NextResponse.json({ error: "Authorization service unavailable." }, { status: 503 });
   const role = profile?.role as StaffRole | undefined;
   if (!role || !allowed.includes(role)) return NextResponse.json({ error: "Insufficient permissions." }, { status: 403 });
+  const limited = rateLimit(`staff:${user.id}`, 300);
+  if (limited) return limited;
   return { client, userId: user.id, role };
 }
 

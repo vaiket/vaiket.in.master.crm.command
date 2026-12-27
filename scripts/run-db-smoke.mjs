@@ -9,6 +9,7 @@ const host = process.env.PG_TEST_HOST || "127.0.0.1";
 const port = Number(process.env.PG_TEST_PORT || 55432);
 const user = process.env.PG_TEST_USER || "postgres";
 const database = `crm_smoke_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
+const full = process.argv[2] === "full";
 if (!["127.0.0.1", "localhost", "::1"].includes(host)) throw new Error("Database smoke tests require a loopback PostgreSQL host.");
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid local PostgreSQL port.");
 if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(user)) throw new Error("Invalid local PostgreSQL user.");
@@ -18,10 +19,10 @@ const binDir = process.env.PG_TEST_BIN || (process.platform === "win32" && exist
 const binary = name => binDir ? join(binDir, process.platform === "win32" ? `${name}.exe` : name) : name;
 const workspace = resolve(import.meta.dirname, "..");
 
-function run(program, args) {
+function run(program, args, extraEnv = {}) {
   return new Promise((done, fail) => {
-    const child = spawn(binary(program), args, { cwd: workspace, shell: false, windowsHide: true,
-      env: { ...process.env, PGCONNECT_TIMEOUT: "5" } });
+    const child = spawn(program === process.execPath ? program : binary(program), args, { cwd: workspace, shell: false, windowsHide: true,
+      env: { ...process.env, ...extraEnv, PGCONNECT_TIMEOUT: "5" } });
     let output = "";
     child.stdout.on("data", chunk => { output += chunk.toString(); if (output.length > 20_000) output = output.slice(-20_000); });
     child.stderr.on("data", chunk => { output += chunk.toString(); if (output.length > 20_000) output = output.slice(-20_000); });
@@ -43,9 +44,23 @@ try {
   await sqlFile(join("tests", "sql", "bootstrap.sql"));
   for (const file of files) await sqlFile(file);
   console.log(`PASS ${files.length} migrations on disposable ${database}`);
-  await sqlFile(join("tests", "sql", "milestone02_customer_fixture.sql"));
-  await sqlFile(join("tests", "sql", "milestone01_import_knowledge.sql"));
-  console.log("PASS synthetic Customer 360 fixture, import compensation, and knowledge history");
+  if (full) {
+    await sqlFile(join("tests", "sql", "milestone01_security_calls.sql"));
+    await sqlFile(join("tests", "sql", "milestone01_import_knowledge.sql"));
+    await sqlFile(join("tests", "sql", "milestone01_access_queue.sql"));
+    const localEnv = { CRM_TEST_DB_URL: `postgresql://${user}@${host}:${port}/${database}`, PSQL_BIN: binary("psql") };
+    await run(process.execPath, ["tests/integration/concurrent-admission.mjs"], localEnv);
+    await run(process.execPath, ["scripts/generate-db-types.mjs"], localEnv);
+    await sqlFile(join("tests", "sql", "ai_budget.sql"));
+    await run(process.execPath, ["tests/integration/concurrent-budget.mjs"], localEnv);
+    console.log("PASS SQL permissions, callback idempotency, queue isolation, concurrent admission, atomic AI budget, and generated types");
+  } else {
+    await sqlFile(join("tests", "sql", "milestone02_customer_fixture.sql"));
+    await sqlFile(join("tests", "sql", "milestone01_import_knowledge.sql"));
+    await sqlFile(join("tests", "sql", "production_security.sql"));
+    await sqlFile(join("tests", "sql", "ai_budget.sql"));
+    console.log("PASS synthetic Customer 360 fixture, import compensation, knowledge history, AI budget limits, and security boundaries");
+  }
 } finally {
   if (created) {
     await run("dropdb", [...connection, database]);

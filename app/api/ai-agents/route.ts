@@ -1,3 +1,4 @@
+import { readJsonBody } from "@/lib/server/request-body";
 import { NextResponse } from "next/server";
 import { isAuthError, requireStaff } from "../../../lib/server/auth";
 
@@ -5,14 +6,16 @@ export async function GET() {
   const auth = await requireStaff();
   if (isAuthError(auth)) return auth;
   const { data, error } = await auth.client.from("ai_agents").select("*").order("updated_at", { ascending: false });
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return NextResponse.json({ error: "The request could not be completed." }, { status: 500 });
   return NextResponse.json({ agents: data ?? [] });
 }
 
 export async function POST(request: Request) {
   const auth = await requireStaff(["manager", "admin"]);
   if (isAuthError(auth)) return auth;
-  const body = await request.json().catch(() => null) as Record<string, unknown> | null;
+  const parsedBody = await readJsonBody(request, 65_536);
+  if (parsedBody.error) return parsedBody.error;
+  const body = parsedBody.data as Record<string, unknown> | null;
   if (!body || typeof body.name !== "string" || !body.name.trim()) return NextResponse.json({ error: "Agent name is required." }, { status: 400 });
   const payload = {
     name: body.name.trim(), system_prompt: typeof body.system_prompt === "string" ? body.system_prompt : "",
@@ -30,6 +33,6 @@ export async function POST(request: Request) {
     model: typeof body.model === "string" ? body.model : (body.llm_provider === "openai" ? "gpt-4o-mini" : (process.env.GROQ_LLM_MODEL?.trim() || "openai/gpt-oss-20b")), temperature: typeof body.temperature === "number" ? body.temperature : 0.3, updated_by: auth.userId,
   };
   const { data, error } = await auth.client.from("ai_agents").insert(payload).select("*").single();
-  if (error) return NextResponse.json({ error: error.message }, { status: 500 });
+  if (error) return NextResponse.json({ error: "The request could not be completed." }, { status: 500 });
   return NextResponse.json({ agent: data }, { status: 201 });
 }

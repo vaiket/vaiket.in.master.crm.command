@@ -10,6 +10,7 @@ export type SarvamLiveTtsOptions = {
   speaker: string;
   model: "bulbul:v3" | "bulbul:v4-flash";
   onAudio: (audio: Buffer) => void;
+  signal?: AbortSignal;
   url?: string;
 };
 
@@ -18,10 +19,16 @@ export class SarvamLiveTtsSession {
   private closedError: Error | null = null;
   private audioHandler: (audio: Buffer) => void;
   private readonly socket: WebSocket;
+  private signal?: AbortSignal;
+  private readonly abortHandler = () => {
+    this.fail(new Error("Sarvam TTS was cancelled."));
+    this.socket.terminate();
+  };
 
-  private constructor(socket: WebSocket, onAudio: (audio: Buffer) => void) {
+  private constructor(socket: WebSocket, onAudio: (audio: Buffer) => void, signal?: AbortSignal) {
     this.socket = socket;
     this.audioHandler = onAudio;
+    this.setAbortSignal(signal);
     socket.on("message", (raw) => this.onMessage(raw.toString()));
     socket.on("error", (error) => this.fail(error instanceof Error ? error : new Error("Sarvam TTS socket error.")));
     socket.on("close", (code, reason) => {
@@ -31,6 +38,7 @@ export class SarvamLiveTtsSession {
   }
 
   static async open(options: SarvamLiveTtsOptions) {
+    if (options.signal?.aborted) throw new Error("Sarvam TTS was cancelled.");
     const key = process.env.SARVAM_API_KEY?.trim();
     if (!key) throw new Error("SARVAM_API_KEY is not configured.");
     const model = options.model;
@@ -40,6 +48,8 @@ export class SarvamLiveTtsSession {
       handshakeTimeout: 10000,
       perMessageDeflate: false,
     });
+    const abortConnecting = () => socket.terminate();
+    options.signal?.addEventListener("abort", abortConnecting, { once: true });
     await new Promise<void>((resolve, reject) => {
       const timeout = setTimeout(() => reject(new Error("Sarvam TTS WebSocket connection timed out.")), 10000);
       socket.once("open", () => { clearTimeout(timeout); resolve(); });
@@ -51,8 +61,9 @@ export class SarvamLiveTtsSession {
     }).catch((error) => {
       socket.terminate();
       throw error;
-    });
-    const session = new SarvamLiveTtsSession(socket, options.onAudio);
+    }).finally(() => options.signal?.removeEventListener("abort", abortConnecting));
+    if (options.signal?.aborted) { socket.terminate(); throw new Error("Sarvam TTS was cancelled."); }
+    const session = new SarvamLiveTtsSession(socket, options.onAudio, options.signal);
     socket.send(JSON.stringify({
       type: "config",
       data: {
@@ -71,10 +82,23 @@ export class SarvamLiveTtsSession {
 
   setAudioHandler(handler: (audio: Buffer) => void) { this.audioHandler = handler; }
 
+  setAbortSignal(signal?: AbortSignal) {
+    this.signal?.removeEventListener("abort", this.abortHandler);
+    this.signal = signal;
+    if (signal?.aborted) this.abortHandler();
+    else signal?.addEventListener("abort", this.abortHandler, { once: true });
+  }
+
+  ping() {
+    if (!this.isOpen) throw this.closedError ?? new Error("Sarvam TTS is not connected.");
+    this.socket.send(JSON.stringify({ type: "ping" }));
+  }
+
   sendText(text: string) {
     const value = text.trim();
     if (!value || !this.isOpen) throw this.closedError ?? new Error("Sarvam TTS is not connected.");
     if (value.length > 2500) throw new Error("Sarvam TTS text chunk exceeds 2,500 characters.");
+    if (this.socket.bufferedAmount > 64 * 1024) throw new Error("Sarvam TTS text queue exceeded its limit.");
     this.socket.send(JSON.stringify({ type: "text", data: { text: value } }));
   }
 
@@ -98,6 +122,7 @@ export class SarvamLiveTtsSession {
   }
 
   close() {
+    this.setAbortSignal(undefined);
     if (this.socket.readyState === WebSocket.OPEN || this.socket.readyState === WebSocket.CONNECTING) this.socket.close(1000, "Call turn complete");
   }
 
@@ -106,6 +131,9 @@ export class SarvamLiveTtsSession {
     try { message = JSON.parse(raw) as SarvamMessage; }
     catch { this.fail(new Error("Sarvam TTS returned an invalid WebSocket message.")); return; }
     if (message.type === "audio" && message.data?.audio) {
+      // Ignore provider frames after a flush completed. A late frame must not
+      // bleed into the next turn when this call's socket is reused.
+      if (!this.finalTurn) return;
       if (message.data.content_type && !message.data.content_type.toLowerCase().includes("mulaw")) {
         this.fail(new Error(`Sarvam TTS returned unsupported audio type: ${message.data.content_type}`));
         return;

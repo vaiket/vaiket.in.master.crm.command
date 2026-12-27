@@ -1,9 +1,11 @@
+import { readJsonBody } from "@/lib/server/request-body";
 import { NextResponse } from "next/server";
 import { isAuthError, requireStaff } from "../../../../../lib/server/auth";
 import { normalizeE164, probeVobizAnswerEndpoint, VobizHttpError, VobizTransportError, vobizCredentials } from "../../../../../lib/telephony/vobiz";
 import { signCallbackContext } from "../../../../../lib/telephony/callback-context";
 import { vobizProvider } from "../../../../../lib/telephony/vobiz-provider";
 import { createAdminClient } from "../../../../../lib/supabase/admin";
+import { rateLimit } from "../../../../../lib/server/rate-limit";
 
 type CallBody = {
   requestId?: string; to?: string; agentId?: string; consentConfirmed?: boolean;
@@ -23,10 +25,14 @@ function configuredInteger(name: string, fallback: number, min: number, max: num
 export async function POST(request: Request) {
   const auth = await requireStaff();
   if (isAuthError(auth)) return auth;
+  const limited = rateLimit(`dial:${auth.userId}`, 10);
+  if (limited) return limited;
   if (process.env.TELEPHONY_DIALING_ENABLED !== "true") {
     return NextResponse.json({ error: "Manual Vobiz dialing is disabled by server configuration." }, { status: 403 });
   }
-  const body = await request.json().catch(() => null) as CallBody | null;
+  const parsedBody = await readJsonBody(request, 65_536);
+  if (parsedBody.error) return parsedBody.error;
+  const body = parsedBody.data as CallBody | null;
   if (!body?.consentConfirmed) return NextResponse.json({ error: "Confirm recorded recipient consent before calling." }, { status: 400 });
   if (!body.requestId || !UUID.test(body.requestId)) return NextResponse.json({ error: "A stable request ID is required." }, { status: 400 });
   if (!body.agentId || !UUID.test(body.agentId)) return NextResponse.json({ error: "Select an active AI agent." }, { status: 400 });
@@ -49,7 +55,10 @@ export async function POST(request: Request) {
     statusUrl = new URL(process.env.VOBIZ_STATUS_CALLBACK_URL.trim());
     const mediaUrl = new URL(process.env.VOBIZ_MEDIA_WS_URL.trim());
     if (answerUrl.protocol !== "https:" || statusUrl.protocol !== "https:"
-      || (process.env.NODE_ENV === "production" && mediaUrl.protocol !== "wss:")) {
+      || (process.env.NODE_ENV === "production" && (mediaUrl.protocol !== "wss:"
+        || answerUrl.hostname !== "voice.vaiket.in" || statusUrl.hostname !== "voice.vaiket.in"
+        || mediaUrl.hostname !== "voice.vaiket.in" || answerUrl.pathname !== "/api/telephony/vobiz/answer"
+        || statusUrl.pathname !== "/api/telephony/vobiz/events" || mediaUrl.pathname !== "/ws"))) {
       throw new Error("Invalid Vobiz callback transport.");
     }
   } catch { return NextResponse.json({ error: "Vobiz callbacks require valid HTTPS endpoints and secure media transport." }, { status: 503 }); }
@@ -63,9 +72,8 @@ export async function POST(request: Request) {
     p_actor_id: auth.userId, p_request_id: body.requestId, p_phone: destination, p_agent_id: body.agentId,
   });
   if (admissionError || !admitted) {
-    const message = admissionError?.message || "Call admission is unavailable. Apply the Milestone 01 migration.";
-    const status = message.includes("Another call") ? 409 : message.includes("ineligible") ? 403 : 503;
-    return NextResponse.json({ error: message }, { status });
+    const status = admissionError?.code === "23505" ? 409 : 503;
+    return NextResponse.json({ error: "Call admission is unavailable. Review CRM eligibility and call history." }, { status });
   }
   const admission = admitted as Admission;
   if (admission.existing) {
@@ -96,8 +104,18 @@ export async function POST(request: Request) {
 
   let providerAccepted = false;
   try {
+    try {
+      const crmOrigin = process.env.VOBIZ_CRM_INTERNAL_ORIGIN?.trim() || "http://127.0.0.1:3000";
+      const warmed = await fetch(`${crmOrigin}/api/telephony/vobiz/media-turn`, {
+        method: "POST", headers: { "content-type": "application/json", "x-vobiz-edge-secret": process.env.VOBIZ_EDGE_SECRET ?? "" },
+        body: JSON.stringify({ callId: admission.providerCallId ?? admission.callHistoryId, agentId: agent.id, conversationId: admission.conversationId, preload: true }),
+        signal: AbortSignal.timeout(1500),
+      });
+      if (!warmed.ok) console.error(JSON.stringify({ level: "warn", event: "vobiz_context_preload_failed", status: warmed.status }));
+      await warmed.arrayBuffer();
+    } catch { console.error(JSON.stringify({ level: "warn", event: "vobiz_context_preload_failed", reason: "unavailable" })); }
     const timeout = Number(process.env.VOBIZ_CALL_CREATE_TIMEOUT_MS ?? 20000);
-    const { raw: result, providerCallId: callId } = await vobizProvider.startOutbound({
+    const { providerCallId: callId } = await vobizProvider.startOutbound({
       from: process.env.VOBIZ_FROM_NUMBER!.trim(), to: destination,
       answerUrl: answerUrl.toString(), statusUrl: statusUrl.toString(), timeLimitSeconds: durationSeconds,
       timeoutMs: Math.max(5000, Math.min(30000, Number.isFinite(timeout) ? timeout : 20000)),
@@ -109,16 +127,16 @@ export async function POST(request: Request) {
       consentConfirmed: true, durationSeconds, silenceTimeoutSeconds, aiRetryAttempts,
     });
     if (error) return NextResponse.json({
-      call: result, conversationId: admission.conversationId, callHistoryId: admission.callHistoryId,
+      call: { request_uuid: callId }, conversationId: admission.conversationId, callHistoryId: admission.callHistoryId,
       trackingWarning: "Vobiz accepted the call, but CRM tracking needs reconciliation. Do not redial.",
     }, { status: 202 });
     const { error: reconciliationError } = await admin.rpc("crm_reconcile_vobiz_state");
     if (reconciliationError) return NextResponse.json({
-      call: result, conversationId: admission.conversationId, callHistoryId: admission.callHistoryId,
+      call: { request_uuid: callId }, conversationId: admission.conversationId, callHistoryId: admission.callHistoryId,
       trackingWarning: "Vobiz accepted the call, but pending callbacks need reconciliation. Do not redial.",
     }, { status: 202 });
     return NextResponse.json({
-      call: result, conversationId: admission.conversationId, callHistoryId: admission.callHistoryId,
+      call: { request_uuid: callId }, conversationId: admission.conversationId, callHistoryId: admission.callHistoryId,
       durationSeconds, silenceTimeoutSeconds, aiRetryAttempts,
     });
   } catch (error) {
@@ -133,7 +151,7 @@ export async function POST(request: Request) {
       error: "Vobiz did not confirm whether the call started. Check provider and CRM history before another attempt.",
       uncertain: true, callHistoryId: admission.callHistoryId, conversationId: admission.conversationId,
     }, { status: 504 });
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Vobiz could not start the call." }, { status: 502 });
+    return NextResponse.json({ error: "Vobiz could not start the call." }, { status: 502 });
   }
 }
 
@@ -153,6 +171,6 @@ export async function DELETE(request: Request) {
     await vobizProvider.endCall(callId);
     return NextResponse.json({ ended: true });
   } catch (error) {
-    return NextResponse.json({ error: error instanceof Error ? error.message : "Vobiz could not end the call." }, { status: 502 });
+    return NextResponse.json({ error: "Vobiz could not end the call." }, { status: 502 });
   }
 }

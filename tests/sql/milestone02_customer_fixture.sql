@@ -2,7 +2,9 @@
 -- Do not apply this file to production or use its phone for communications.
 insert into auth.users(id,raw_user_meta_data) values
   ('10000000-0000-4000-8000-000000000001','{"full_name":"SYNTHETIC QA Manager"}');
-update public.profiles set role = 'admin' where id = '10000000-0000-4000-8000-000000000001';
+-- Explicitly provision the first synthetic admin; signup no longer creates a profile.
+insert into public.profiles(id,full_name,role) values
+  ('10000000-0000-4000-8000-000000000001','SYNTHETIC QA Manager','admin');
 insert into public.ai_agents(id,name) values
   ('20000000-0000-4000-8000-000000000001','SYNTHETIC QA Agent');
 

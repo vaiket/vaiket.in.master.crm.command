@@ -7,6 +7,6 @@ export async function POST(_request: NextRequest, { params }: { params: Promise<
   const { id } = await params;
   if (!/^[0-9a-f]{8}-[0-9a-f-]{27,}$/i.test(id)) return NextResponse.json({ error: "Invalid import ID." }, { status: 400 });
   const { data, error } = await staff.client.rpc("crm_compensate_import", { p_import_id: id });
-  if (error) return NextResponse.json({ error: error.message }, { status: 400 });
+  if (error) return NextResponse.json({ error: "The request could not be completed." }, { status: 400 });
   return NextResponse.json(data);
 }

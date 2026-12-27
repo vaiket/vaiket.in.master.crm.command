@@ -6,7 +6,7 @@ The supported CRM runtime is Next.js App Router with Supabase authentication, Po
 
 ## Local application
 
-Use Node.js 18.18 or newer. Install dependencies and copy `.env.example` to `.env.local`, then provide the Supabase URL, publishable key, and server-only `SUPABASE_SECRET_KEY` for authorization and trusted RPC calls. Keep the secret key and provider credentials server-side. Public signup is disabled.
+Use Node.js 24.13.0 (see `.nvmrc` and `.node-version`). Install dependencies and copy `.env.example` to `.env.local`, then provide the Supabase URL, publishable key, and server-only `SUPABASE_SECRET_KEY` for authorization and trusted RPC calls. Keep the secret key and provider credentials server-side. Public signup must be disabled in the Supabase project; the new migration also removes automatic staff profiling.
 
 ```bash
 npm install
@@ -15,7 +15,7 @@ npm run dev
 
 ## Schema and validation
 
-Migrations are ordered by filename. The Milestone 01 migrations start at `202612270001_milestone01_security_calls.sql` and end at `202612270009_milestone01_ai_history.sql`. They were checked against an isolated local PostgreSQL 18 cluster with the Supabase stand-ins in `tests/sql/bootstrap.sql`. Review a database backup, grants, user ownership assignments, and the migration plan before applying to any live Supabase project. No live migration is part of this repository change.
+Migrations are ordered by filename. The production security, AI budget, and recording delivery proposals are `202612270010` through `202612270012`. They were checked against an isolated local PostgreSQL 18 cluster with the Supabase stand-ins in `tests/sql/bootstrap.sql`. The [live compatibility report](docs/live-database-compatibility-m03.md) found schema drift and public signup still enabled, so do not apply these files to live Supabase without reconciliation and a verified backup. No live migration is part of this repository change.
 
 ```bash
 npm test
@@ -23,9 +23,12 @@ npm run lint
 npm run build
 # With an isolated PostgreSQL 18 server on localhost:55432:
 npm run test:db
+npm run test:backup-restore
 ```
 
-`tests/run-db-tests.ps1` creates a disposable local database, applies every migration, runs RLS/consent/knowledge/import tests, tests two concurrent call requests, and refreshes database row types. It must never target a live database.
+`npm run test:db` creates and drops a disposable local database, applies every migration, runs RLS/consent/knowledge/import tests, tests two concurrent call requests, and refreshes database row types. `npm run test:db:smoke` runs a second synthetic customer and security fixture. Both runners require a loopback PostgreSQL server and must never target a live database.
+
+AI provider requests are budget gated and remain disabled by default. Recording delivery uses a persistent checksummed spool on the voice edge. Production configuration, release, tunnel, backup, and rollback proposals are in the [Milestone 03 deployment plan](docs/production-deployment-m03.md) and [backup runbook](infra/backup/README.md). They have not been deployed.
 
 ## Communication status
 

@@ -1,13 +1,9 @@
 import { createSign } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createAdminClient } from "../supabase/admin";
-
-export class ProviderError extends Error {
-  constructor(public readonly provider: string, public readonly code: string, message: string, public readonly status = 503, public readonly details: { upstreamStatus?: number; retryAfterMs?: number; rateLimitHeaders?: Record<string, string>; attempts?: number } = {}) {
-    super(message);
-    this.name = "ProviderError";
-  }
-}
+import { reserveAiBudget, settleAiBudget } from "./budget";
+import { ProviderError } from "./provider-error";
+export { ProviderError } from "./provider-error";
 
 function providerErrorPayload(raw: string) {
   let parsed: { error?: { message?: string; type?: string; code?: string } } = {};
@@ -56,7 +52,7 @@ export async function recordUsage(input: {
   if (error) console.error("CRM usage tracking write failed.");
 }
 
-export async function transcribeWithGroq(file: File, language?: string, options: { deferUsage?: boolean; prompt?: string; model?: string } = {}) {
+export async function transcribeWithGroq(file: File, language?: string, options: { deferUsage?: boolean; prompt?: string; model?: string; onRequest?: () => void } = {}) {
   const started = Date.now();
   const key = required("GROQ_API_KEY");
   const model = options.model?.trim() || process.env.VOBIZ_GROQ_STT_MODEL?.trim() || process.env.GROQ_STT_MODEL?.trim() || "whisper-large-v3-turbo";
@@ -79,6 +75,10 @@ export async function transcribeWithGroq(file: File, language?: string, options:
   }
   if (options.prompt?.trim()) form.append("prompt", options.prompt.trim().slice(0, 900));
   form.append("temperature", "0");
+  const reservation = await reserveAiBudget("groq", "speech_to_text", Number(process.env.AI_STT_RESERVE_USD ?? 0.5));
+  let billedUsd = reservation.estimateUsd; let succeeded = false;
+  try {
+  options.onRequest?.();
   const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "User-Agent": "vaiket-ai-agent-studio/1.0" }, body: form, cache: "no-store" });
   const raw = await response.text();
   let data: { text?: string; language?: string; duration?: number; error?: { message?: string; type?: string; code?: string } } = {};
@@ -93,24 +93,38 @@ export async function transcribeWithGroq(file: File, language?: string, options:
   }
   const defaultSttRate = model.includes("turbo") ? process.env.GROQ_STT_TURBO_USD_PER_HOUR ?? 0.04 : process.env.GROQ_STT_LARGE_USD_PER_HOUR ?? 0.111;
   const sttRatePerHour = Number(process.env.GROQ_STT_COST_USD_PER_HOUR ?? defaultSttRate);
-  const costUsd = Math.max(0, (Number(data.duration) || 0) * (Number.isFinite(sttRatePerHour) ? sttRatePerHour : 0) / 3600);
+  const costUsd = Number.isFinite(data.duration) && Number(data.duration) > 0
+    ? Math.max(0, Number(data.duration) * (Number.isFinite(sttRatePerHour) ? sttRatePerHour : 0) / 3600)
+    : reservation.estimateUsd;
+  billedUsd = costUsd; succeeded = true;
   await storeProviderUsage({ provider: "groq", operation: "speech_to_text", units: data.duration || 0, unitType: "audio_seconds", latencyMs, status: "success", costUsd }, options.deferUsage === true);
   return { text: data.text, language: data.language ?? null, duration: data.duration ?? null, latencyMs, model, costUsd };
+  } finally { await settleAiBudget(reservation, billedUsd, succeeded); }
 }
 
 export async function respondWithOpenAI(messages: ChatMessage[], model?: string) {
   const started = Date.now();
   const key = required("OPENAI_API_KEY");
   const selectedModel = model || process.env.OPENAI_MODEL?.trim() || "gpt-4o-mini";
-  const response = await fetch("https://api.openai.com/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: selectedModel, messages, temperature: 0.3 }), cache: "no-store" });
+  const reservation = await reserveAiBudget("openai", "conversation_response", Number(process.env.AI_OPENAI_RESERVE_USD ?? 1));
+  let billedUsd = reservation.estimateUsd; let succeeded = false;
+  try {
+  const response = await fetch("https://api.openai.com/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json" }, body: JSON.stringify({ model: selectedModel, messages, temperature: 0.3, max_completion_tokens: 400 }), cache: "no-store" });
   const data = await response.json().catch(() => ({})) as { choices?: Array<{ message?: { content?: string } }>; usage?: { prompt_tokens?: number; completion_tokens?: number }; error?: { message?: string; type?: string } };
   const latencyMs = Date.now() - started;
   if (!response.ok || typeof data.choices?.[0]?.message?.content !== "string") throw new ProviderError("openai", data.error?.type || "request_failed", data.error?.message || `OpenAI returned HTTP ${response.status}`, response.status === 401 ? 502 : 503);
-  await recordUsage({ provider: "openai", operation: "conversation_response", units: (data.usage?.prompt_tokens || 0) + (data.usage?.completion_tokens || 0), unitType: "tokens", latencyMs, status: "success" });
+  const inputRate = Number(process.env.AI_OPENAI_INPUT_USD_PER_MILLION ?? 0.15);
+  const outputRate = Number(process.env.AI_OPENAI_OUTPUT_USD_PER_MILLION ?? 0.6);
+  billedUsd = data.usage && Number.isFinite(data.usage.prompt_tokens) && Number.isFinite(data.usage.completion_tokens)
+    ? ((data.usage.prompt_tokens ?? 0) * inputRate + (data.usage.completion_tokens ?? 0) * outputRate) / 1_000_000
+    : reservation.estimateUsd;
+  succeeded = true;
+  await recordUsage({ provider: "openai", operation: "conversation_response", units: (data.usage?.prompt_tokens || 0) + (data.usage?.completion_tokens || 0), unitType: "tokens", latencyMs, status: "success", costUsd: billedUsd });
   return { text: data.choices[0].message.content, latencyMs, model: selectedModel, usage: data.usage ?? null };
+  } finally { await settleAiBudget(reservation, billedUsd, succeeded); }
 }
 
-export async function respondWithGroq(messages: ChatMessage[], model?: string, options: { deferUsage?: boolean; maxAttempts?: number; signal?: AbortSignal; onDelta?: (delta: string) => void } = {}): Promise<{ text: string; latencyMs: number; firstTokenLatencyMs: number; model: string; usage: GroqUsage | null; finishReason: string | null; rateLimitHeaders: Record<string, string>; costUsd: number }> {
+export async function respondWithGroq(messages: ChatMessage[], model?: string, options: { deferUsage?: boolean; maxAttempts?: number; signal?: AbortSignal; onDelta?: (delta: string) => void; onRequest?: () => void; onFirstToken?: () => void } = {}): Promise<{ text: string; latencyMs: number; firstTokenLatencyMs: number; model: string; usage: GroqUsage | null; finishReason: string | null; rateLimitHeaders: Record<string, string>; costUsd: number }> {
   const started = Date.now();
   const key = required("GROQ_API_KEY");
   const requestedModel = model || process.env.GROQ_LLM_MODEL?.trim() || "openai/gpt-oss-20b";
@@ -118,9 +132,13 @@ export async function respondWithGroq(messages: ChatMessage[], model?: string, o
   const requestBody = { model: selectedModel, messages, temperature: 0.3, max_completion_tokens: 300, reasoning_effort: "low", stream: true, stream_options: { include_usage: true } };
   const configuredAttempts = Number(process.env.GROQ_LLM_MAX_ATTEMPTS ?? 2);
   const maxAttempts = Math.max(1, Math.min(3, Math.floor(options.maxAttempts ?? configuredAttempts) || 1));
+  const reservation = await reserveAiBudget("groq", "conversation_response", Number(process.env.AI_GROQ_LLM_RESERVE_USD ?? 0.1) * maxAttempts);
+  let billedUsd = reservation.estimateUsd; let succeeded = false;
+  try {
   let attempts = 0;
   while (attempts < maxAttempts) {
     attempts += 1;
+    options.onRequest?.();
     const response = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "User-Agent": "vaiket-ai-agent-studio/1.0" }, body: JSON.stringify(requestBody), cache: "no-store", signal: options.signal });
     const rateLimitHeaders = Object.fromEntries([...response.headers.entries()].filter(([name]) => name.toLowerCase().includes("ratelimit") || name.toLowerCase() === "retry-after"));
     if (!response.ok || !response.body) {
@@ -144,7 +162,7 @@ export async function respondWithGroq(messages: ChatMessage[], model?: string, o
       try { chunk = JSON.parse(payload) as typeof chunk; }
       catch { throw new ProviderError("groq", "invalid_stream_event", "Groq returned an unreadable streaming event.", 503, { upstreamStatus: 200, rateLimitHeaders, attempts }); }
       if (chunk.error) throw new ProviderError("groq", chunk.error.code || chunk.error.type || "stream_provider_error", chunk.error.message || "Groq returned an error inside its stream.", 503, { upstreamStatus: 200, rateLimitHeaders, attempts });
-      const choice = chunk.choices?.[0]; const token = choice?.delta?.content || choice?.delta?.reasoning_content || ""; if (token && firstTokenLatencyMs === null) firstTokenLatencyMs = Date.now() - started; const delta = choice?.delta?.content || ""; text += delta; if (delta) options.onDelta?.(delta); if (choice?.finish_reason) finishReason = choice.finish_reason; if (chunk.usage) usage = chunk.usage;
+      const choice = chunk.choices?.[0]; const token = choice?.delta?.content || choice?.delta?.reasoning_content || ""; if (token && firstTokenLatencyMs === null) { firstTokenLatencyMs = Date.now() - started; options.onFirstToken?.(); } const delta = choice?.delta?.content || ""; text += delta; if (delta) options.onDelta?.(delta); if (choice?.finish_reason) finishReason = choice.finish_reason; if (chunk.usage) usage = chunk.usage;
     };
     try {
       while (true) { const next = await reader.read(); if (next.done) break; buffer += decoder.decode(next.value, { stream: true }); let boundary = buffer.indexOf("\n\n"); while (boundary >= 0) { const event = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2); for (const line of event.split("\n")) if (line.startsWith("data:")) consume(line.slice(5).trim()); boundary = buffer.indexOf("\n\n"); } }
@@ -159,11 +177,15 @@ export async function respondWithGroq(messages: ChatMessage[], model?: string, o
     const usageValue = usage as GroqUsage | null;
     const inputRate = Number(process.env.GROQ_GPT_OSS_20B_INPUT_USD_PER_MILLION ?? 0.17);
     const outputRate = Number(process.env.GROQ_GPT_OSS_20B_OUTPUT_USD_PER_MILLION ?? 0.36);
-    const costUsd = ((usageValue?.prompt_tokens ?? 0) * (Number.isFinite(inputRate) ? inputRate : 0) + (usageValue?.completion_tokens ?? 0) * (Number.isFinite(outputRate) ? outputRate : 0)) / 1_000_000;
+    const costUsd = usageValue && Number.isFinite(usageValue.prompt_tokens) && Number.isFinite(usageValue.completion_tokens)
+      ? ((usageValue.prompt_tokens ?? 0) * (Number.isFinite(inputRate) ? inputRate : 0) + (usageValue.completion_tokens ?? 0) * (Number.isFinite(outputRate) ? outputRate : 0)) / 1_000_000
+      : reservation.estimateUsd;
+    billedUsd = attempts > 1 ? reservation.estimateUsd : costUsd; succeeded = true;
     await storeProviderUsage({ provider: "groq", operation: "conversation_response", units: usageValue?.total_tokens || 0, unitType: "tokens", latencyMs, status: "success", costUsd }, options.deferUsage === true);
     return { text, latencyMs, firstTokenLatencyMs: firstTokenLatencyMs ?? latencyMs, model: selectedModel, usage, finishReason, rateLimitHeaders, costUsd };
   }
   throw new ProviderError("groq", "retry_exhausted", "Groq LLM temporary failure after bounded retries.", 503, { attempts: maxAttempts });
+  } finally { await settleAiBudget(reservation, billedUsd, succeeded); }
 }
 
 function parseRetryAfter(value: string | undefined) {
@@ -197,17 +219,23 @@ async function googleAccessToken() {
 }
 
 export async function synthesizeWithGoogle(text: string) {
+  if (!text.trim() || text.length > 2500) throw new ProviderError("google-chirp", "invalid_text", "Google TTS text must contain 1 to 2,500 characters.", 400);
   const started = Date.now();
   const project = required("GOOGLE_CLOUD_PROJECT_ID");
   const voiceName = required("GOOGLE_TTS_VOICE_NAME");
   const languageCode = process.env.GOOGLE_TTS_LANGUAGE_CODE?.trim() || "en-IN";
   const token = await googleAccessToken();
+  const reservation = await reserveAiBudget("google-chirp", "text_to_speech", Number(process.env.AI_GOOGLE_TTS_RESERVE_USD ?? 0.1));
+  let succeeded = false;
+  try {
   const response = await fetch("https://texttospeech.googleapis.com/v1/text:synthesize", { method: "POST", headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json", "x-goog-user-project": project }, body: JSON.stringify({ input: { text }, voice: { languageCode, name: voiceName }, audioConfig: { audioEncoding: process.env.GOOGLE_TTS_AUDIO_ENCODING?.trim() || "MP3", sampleRateHertz: Number(process.env.GOOGLE_TTS_SAMPLE_RATE || 16000) } }), cache: "no-store" });
   const data = await response.json().catch(() => ({})) as { audioContent?: string; error?: { message?: string; status?: string } };
   const latencyMs = Date.now() - started;
   if (!response.ok || !data.audioContent) throw new ProviderError("google-chirp", data.error?.status || "request_failed", data.error?.message || `Google TTS returned HTTP ${response.status}`, response.status === 401 || response.status === 403 ? 502 : 503);
-  await recordUsage({ provider: "google-chirp", operation: "text_to_speech", units: text.length, unitType: "characters", latencyMs, status: "success" });
+  succeeded = true;
+  await recordUsage({ provider: "google-chirp", operation: "text_to_speech", units: text.length, unitType: "characters", latencyMs, status: "success", costUsd: reservation.estimateUsd });
   return { audioContent: data.audioContent, contentType: "audio/mpeg", latencyMs, voiceName, languageCode };
+  } finally { await settleAiBudget(reservation, reservation.estimateUsd, succeeded); }
 }
 
 export function providerStatus() {

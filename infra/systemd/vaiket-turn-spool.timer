@@ -1,0 +1,11 @@
+[Unit]
+Description=Retry Vaiket durable voice turn delivery
+
+[Timer]
+OnBootSec=1min
+OnUnitActiveSec=30s
+Persistent=true
+Unit=vaiket-turn-spool.service
+
+[Install]
+WantedBy=timers.target

@@ -1,0 +1,29 @@
+[Unit]
+Description=Vaiket Vobiz Voice Edge
+Requires=vaiket-crm.service
+After=network-online.target vaiket-crm.service
+
+[Service]
+Type=simple
+User=vaiket-voice
+Group=vaiket
+WorkingDirectory=/opt/vaiket/current
+Environment=NODE_ENV=production
+EnvironmentFile=/etc/vaiket/voice.env
+StateDirectory=vaiket/voice
+StateDirectoryMode=0750
+ExecStart=/opt/vaiket/node-v24.13.0/bin/node --import tsx backend/vobiz-edge/server.ts
+Restart=on-failure
+RestartSec=5s
+TimeoutStopSec=30s
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=full
+ReadWritePaths=/var/lib/vaiket/voice
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vaiket-voice
+
+[Install]
+WantedBy=multi-user.target

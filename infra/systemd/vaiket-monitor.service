@@ -1,0 +1,19 @@
+[Unit]
+Description=Vaiket local readiness and capacity probe
+After=network-online.target
+
+[Service]
+Type=oneshot
+User=vaiket-monitor
+Group=vaiket
+EnvironmentFile=/etc/vaiket/monitor.env
+Environment=MONITOR_PUBLIC_ENDPOINTS=false
+Environment=VOBIZ_RECORDING_SPOOL_DIR=/var/lib/vaiket/voice/spool
+WorkingDirectory=/opt/vaiket/current
+ExecStart=/opt/vaiket/node-v24.13.0/bin/node scripts/monitor-local.mjs
+NoNewPrivileges=true
+ProtectHome=true
+ProtectSystem=full
+StandardOutput=journal
+StandardError=journal
+SyslogIdentifier=vaiket-monitor
