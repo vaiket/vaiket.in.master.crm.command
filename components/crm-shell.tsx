@@ -10,6 +10,7 @@ import {
   type LucideIcon,
 } from "lucide-react";
 import { ThemeSwitch } from "./theme-switch";
+import { AccountMenu } from "./account-menu";
 
 type NavItem = { label: string; href: string; icon: LucideIcon };
 const groups: { id: string; label: string; items: NavItem[] }[] = [
@@ -40,7 +41,7 @@ const groups: { id: string; label: string; items: NavItem[] }[] = [
   ] },
 ];
 
-const allItems: NavItem[] = [...groups.flatMap((group) => group.items), { label: "Settings", href: "/settings", icon: Settings2 }];
+const allItems: NavItem[] = [...groups.flatMap((group) => group.items), { label: "Settings", href: "/settings", icon: Settings2 }, { label: "Profile", href: "/profile", icon: Users }];
 
 export function CrmShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
@@ -103,7 +104,7 @@ export function CrmShell({ children }: { children: ReactNode }) {
         <div className="flex shrink-0 items-center gap-1 sm:gap-2">
           <div className="relative mr-2 hidden w-48 md:block xl:w-64"><Search size={15} className="absolute left-3 top-2.5 text-muted" aria-hidden="true" /><input aria-label="Search CRM" placeholder="Search CRM…" className="input h-9 py-1.5 pl-9" /></div>
           <ThemeSwitch />
-          <Link href="/settings" aria-label="Account and settings" title="Account and settings" className="ml-1 flex h-9 w-9 items-center justify-center rounded-full border border-line bg-paper text-xs font-semibold text-accent">VA</Link>
+          <AccountMenu />
         </div>
       </header>
       <div className="crm-content crm-scroll min-h-0 min-w-0 flex-1 overflow-x-hidden overflow-y-auto overscroll-contain">{children}</div>
