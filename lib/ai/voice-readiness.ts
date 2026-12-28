@@ -5,7 +5,7 @@ type Admin = NonNullable<ReturnType<typeof createAdminClient>>;
 export type VoiceAiReadiness = { ready: boolean; code: string; reason: string };
 
 /** Read only admission preflight. The budget reservation RPC remains authoritative per turn. */
-export async function voiceAiReadiness(admin: Admin, actorId: string): Promise<VoiceAiReadiness> {
+export async function voiceAiReadiness(admin: Admin, actorId: string, trackOnly = false): Promise<VoiceAiReadiness> {
   if (process.env.AI_SPENDING_ENABLED !== "true" || process.env.AI_SPENDING_KILL_SWITCH === "true")
     return { ready: false, code: "ai_spending_disabled", reason: "AI spending is disabled by server policy." };
   if (!process.env.GROQ_API_KEY?.trim() || !process.env.SARVAM_API_KEY?.trim())
@@ -15,6 +15,7 @@ export async function voiceAiReadiness(admin: Admin, actorId: string): Promise<V
     .eq("id", true).maybeSingle();
   if (error || !data) return { ready: false, code: "ai_budget_unavailable", reason: "AI budget policy could not be verified." };
   if (!data.enabled) return { ready: false, code: "ai_budget_disabled", reason: "AI budget policy is disabled." };
+  if (trackOnly) return { ready: true, code: "track_only", reason: "Verified manual test call tracks AI usage without internal budget limits." };
   if (Number(data.organization_monthly_usd) <= 0 || Number(data.actor_monthly_usd) <= 0
     || data.organization_daily_requests <= 0 || data.actor_daily_requests <= 0)
     return { ready: false, code: "ai_budget_zero_limit", reason: "AI budget policy has a zero spending or request limit." };
@@ -25,12 +26,13 @@ export async function voiceAiReadiness(admin: Admin, actorId: string): Promise<V
   const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
   const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
   const reservations = await admin.from("ai_budget_reservations")
-    .select("actor_id,created_at,expires_at,state,reserved_usd,actual_usd", { count: "exact" })
-    .gte("created_at", monthStart).limit(1001);
+    .select("actor_id,created_at,expires_at,state,reserved_usd,actual_usd,track_only", { count: "exact" })
+    .gte("created_at", monthStart).eq("track_only", false).limit(1001);
   if (reservations.error || !reservations.data || reservations.count === null || reservations.count > 1000)
     return { ready: false, code: "ai_budget_unavailable", reason: "Current AI budget usage could not be verified." };
   let orgSpend = 0; let actorSpend = 0; let orgDaily = 0; let actorDaily = 0; let orgActive = 0; let actorActive = 0;
   for (const row of reservations.data) {
+    if (row.track_only) continue;
     const isActor = row.actor_id === actorId;
     const spend = Number(row.state === "active" ? row.reserved_usd : row.actual_usd);
     if (!Number.isFinite(spend) || spend < 0) return { ready: false, code: "ai_budget_unavailable", reason: "Current AI budget usage could not be verified." };

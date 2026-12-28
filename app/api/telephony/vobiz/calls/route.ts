@@ -27,8 +27,6 @@ function configuredInteger(name: string, fallback: number, min: number, max: num
 export async function POST(request: Request) {
   const auth = await requireStaff();
   if (isAuthError(auth)) return auth;
-  const limited = rateLimit(`dial:${auth.userId}`, 10);
-  if (limited) return limited;
   if (process.env.TELEPHONY_DIALING_ENABLED !== "true") {
     return NextResponse.json({ error: "Manual Vobiz dialing is disabled by server configuration." }, { status: 403 });
   }
@@ -40,6 +38,18 @@ export async function POST(request: Request) {
   if (!body.agentId || !UUID.test(body.agentId)) return NextResponse.json({ error: "Select an active AI agent." }, { status: 400 });
   const destination = normalizeE164(body.to ?? "");
   if (!/^\+[1-9]\d{7,14}$/.test(destination)) return NextResponse.json({ error: "Enter a valid E.164 phone number." }, { status: 400 });
+  const admin = createAdminClient();
+  if (!admin) return NextResponse.json({ error: "Call admission service unavailable." }, { status: 503 });
+  let trackOnly = false;
+  if (destination === "+917992458570") {
+    const { data, error } = await admin.rpc("crm_ai_is_track_only_number", { p_phone: destination });
+    if (error || typeof data !== "boolean") return NextResponse.json({ error: "Test-number policy could not be verified." }, { status: 503 });
+    trackOnly = data;
+  }
+  if (!trackOnly) {
+    const limited = rateLimit(`dial:${auth.userId}`, 10);
+    if (limited) return limited;
+  }
   const { data: agent, error: agentError } = await auth.client.from("ai_agents")
     .select("id,active,max_call_duration_seconds").eq("id", body.agentId).single();
   if (agentError || !agent?.active) return NextResponse.json({ error: "The selected AI agent is unavailable." }, { status: 400 });
@@ -66,9 +76,7 @@ export async function POST(request: Request) {
   } catch { return NextResponse.json({ error: "Vobiz callbacks require valid HTTPS endpoints and secure media transport." }, { status: 503 }); }
   const webhook = await probeVobizAnswerEndpoint(process.env.VOBIZ_ANSWER_URL.trim());
   if (!webhook.ready) return NextResponse.json({ error: webhook.reason }, { status: 503 });
-  const admin = createAdminClient();
-  if (!admin) return NextResponse.json({ error: "Call admission service unavailable." }, { status: 503 });
-  const ai = await voiceAiReadiness(admin, auth.userId);
+  const ai = await voiceAiReadiness(admin, auth.userId, trackOnly);
   if (!ai.ready) return NextResponse.json({ error: ai.reason, code: ai.code }, { status: 503 });
 
   // A missing hangup callback must not block the next manual call once Vobiz has a completed CDR.

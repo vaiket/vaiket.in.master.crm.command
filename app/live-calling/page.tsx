@@ -13,6 +13,9 @@ type Readiness = {
   provider?: string;
   state: string;
   canStartCall: boolean;
+  testNumberCanStartCall?: boolean;
+  testNumberReasons?: string[];
+  testNumberMessage?: string;
   configured?: boolean;
   accountReachable?: boolean;
   balance?: unknown;
@@ -107,7 +110,11 @@ export default function LiveCallingPage() {
 
   const normalizedPhone = phone.replace(/[\s()-]/g, "");
   const validPhone = /^\+[1-9]\d{7,14}$/.test(normalizedPhone);
-  const canStart = Boolean(readiness?.canStartCall && agentId && validPhone && consentConfirmed && !callId && !busy && !startUnconfirmed);
+  const testNumberSelected = normalizedPhone === "+917992458570";
+  const selectedReady = testNumberSelected ? readiness?.testNumberCanStartCall : readiness?.canStartCall;
+  const selectedReasons = testNumberSelected ? readiness?.testNumberReasons : readiness?.reasons;
+  const selectedMessage = testNumberSelected ? readiness?.testNumberMessage : readiness?.message;
+  const canStart = Boolean(selectedReady && agentId && validPhone && consentConfirmed && !callId && !busy && !startUnconfirmed);
 
   async function startCall() {
     if (startInFlight.current || !canStart) return;
@@ -157,10 +164,10 @@ export default function LiveCallingPage() {
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || "Could not recheck call readiness.");
       setReadiness(data as Readiness);
-      if (data.canStartCall && data.activeCallCount === 0) {
+      if ((testNumberSelected ? data.testNumberCanStartCall : data.canStartCall) && data.activeCallCount === 0) {
         setStartUnconfirmed(false);
         setCallState("Ready for a manual call");
-      } else setError((data.reasons || []).join(" ") || "The previous call attempt has not been resolved.");
+      } else setError(((testNumberSelected ? data.testNumberReasons : data.reasons) || []).join(" ") || "The previous call attempt has not been resolved.");
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not recheck call readiness."); }
     finally { setBusy(false); }
   }
@@ -219,11 +226,11 @@ export default function LiveCallingPage() {
           <label className="mb-4 flex items-start gap-2 text-xs text-muted"><input type="checkbox" checked={consentConfirmed} onChange={(event) => setConsentConfirmed(event.target.checked)} className="mt-0.5 accent-emerald-400" />I confirm the recipient has agreed to receive this AI test call.</label>
           <label className="mb-4 flex items-start gap-2 text-xs text-muted"><input type="checkbox" checked={recordingConsent} onChange={(event) => setRecordingConsent(event.target.checked)} className="mt-0.5 accent-emerald-400" />The recipient has also agreed to call recording. Recording is stored in Tigris.</label>
           <div className="sticky top-2 z-10 -mx-2 flex flex-wrap gap-2 rounded-lg border border-line bg-panel/95 px-2 py-2 backdrop-blur">
-            <button type="button" disabled={!canStart} onClick={() => void startCall()} title={readiness?.reasons.join(" ") || "Call path is not ready."} className="inline-flex h-10 items-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-onaccent disabled:cursor-not-allowed disabled:opacity-45"><Phone size={15} />{startPhase ? "Starting call…" : "Start Call"}</button>
+            <button type="button" disabled={!canStart} onClick={() => void startCall()} title={selectedReasons?.join(" ") || "Call path is not ready."} className="inline-flex h-10 items-center gap-2 rounded-md bg-accent px-4 text-sm font-semibold text-onaccent disabled:cursor-not-allowed disabled:opacity-45"><Phone size={15} />{startPhase ? "Starting call…" : "Start Call"}</button>
             <button type="button" disabled={!callId || busy} onClick={() => void endCall()} className="inline-flex h-10 items-center gap-2 rounded-md border border-line bg-paper px-4 text-sm font-medium text-ink disabled:cursor-not-allowed disabled:opacity-45"><PhoneOff size={15} />End Call</button>
             {startUnconfirmed && !callId && <button type="button" disabled={busy} onClick={() => void recheckCallReadiness()} className="inline-flex h-10 items-center rounded-md border border-line bg-paper px-4 text-sm font-medium text-ink disabled:opacity-45">Recheck call status</button>}
           </div>
-          <p role="status" className="mt-3 text-xs text-muted">{startPhase || readiness?.message || (loading ? "Checking call path…" : "Call path status unavailable.")}</p>
+          <p role="status" className="mt-3 text-xs text-muted">{startPhase || selectedMessage || (loading ? "Checking call path…" : "Call path status unavailable.")}</p>
 
           <section className="mt-6 border-t border-line pt-4" aria-label="Live transcript">
             <div className="mb-3 flex items-center justify-between"><h3 className="text-sm font-medium">Live transcript</h3><span className="inline-flex items-center gap-1.5 text-[11px] text-muted"><Circle size={7} />{callState || "Not connected"}</span></div>
@@ -279,9 +286,9 @@ export default function LiveCallingPage() {
             <ReadinessRow label="Available call slot" ready={typeof readiness?.activeCallCount === "number" ? readiness.activeCallCount === 0 : undefined} />
             <ReadinessRow label="Manual dialing enabled" ready={readiness?.dialingEnabled} />
           </div>
-          {!!readiness?.reasons.length && <div className="mt-4 rounded-lg border border-amber-400/30 bg-amber-400/10 p-3">
+          {!!selectedReasons?.length && <div className="mt-4 rounded-lg border border-amber-400/30 bg-amber-400/10 p-3">
             <p className="flex items-center gap-2 text-xs font-medium text-warning"><AlertTriangle size={14} />Calling is blocked</p>
-            <ul className="mt-2 list-inside list-disc space-y-1 text-[11px] leading-5 text-warning">{readiness.reasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
+            <ul className="mt-2 list-inside list-disc space-y-1 text-[11px] leading-5 text-warning">{selectedReasons.map((reason) => <li key={reason}>{reason}</li>)}</ul>
           </div>}
           <p className="mt-4 flex items-start gap-2 text-[11px] leading-5 text-muted"><Radio size={14} className="mt-0.5 shrink-0" />Success requires the receiver to hear generated speech and the AI pipeline to transcribe the receiver’s speech. Registration or RTP counters alone do not clear this gate.</p>
           <p className="mt-4 flex items-center gap-2 text-[11px] text-muted"><Bot size={13} />Only one call can be started manually.</p>

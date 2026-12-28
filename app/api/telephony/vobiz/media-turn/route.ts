@@ -374,5 +374,7 @@ export async function POST(request: Request) {
     console.error(JSON.stringify({ level: "error", event: "vobiz_media_turn_failed", ...failure }));
     return NextResponse.json({ error: "AI media turn failed.", ...failure }, { status: failure.stage === "budget" ? 503 : 502 });
   }
-  });
+  }, budgetActor && body.conversationId
+    ? { callId: body.callId, conversationId: body.conversationId, agentId: body.agentId }
+    : undefined);
 }

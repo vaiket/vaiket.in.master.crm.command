@@ -48,14 +48,19 @@ export async function GET() {
   const statusConfigured = Boolean(process.env.VOBIZ_STATUS_CALLBACK_URL?.trim());
   const mediaConfigured = Boolean(process.env.VOBIZ_MEDIA_WS_URL?.trim());
   const dialingEnabled = process.env.TELEPHONY_DIALING_ENABLED === "true";
-  const [webhook, activeCalls, ai] = await Promise.all([publicWebhook, activeCallQuery, voiceAiReadiness(admin, staff.userId)]);
+  const [webhook, activeCalls, ai, testException] = await Promise.all([
+    publicWebhook, activeCallQuery, voiceAiReadiness(admin, staff.userId),
+    admin.rpc("crm_ai_is_track_only_number", { p_phone: "+917992458570" }),
+  ]);
+  const testNumberVerified = !testException.error && testException.data === true;
+  const testAi = testNumberVerified ? await voiceAiReadiness(admin, staff.userId, true) : null;
   // A failed count must remain unknown; treating it as zero would show a false free call slot.
   const activeCallCount = activeCalls.error ? null : activeCalls.count;
   const inboundEligible = callerIdAssigned && numbers.some((number) => {
     const e164 = String(number.e164 ?? number.number ?? number.phone_number ?? "");
     return e164 === callerId && number.status === "active" && (number.application_id || number.trunk_group_id);
   });
-  const reasons = [
+  const commonReasons = [
     !configured && "Vobiz credentials are not configured.",
     configured && !accountReachable && "Vobiz account could not be reached from this server.",
     configured && !callerIdAssigned && "Configured caller ID was not found in the Vobiz account numbers.",
@@ -67,7 +72,12 @@ export async function GET() {
     activeCalls.error && "CRM could not verify whether a call is already active.",
     activeCallCount !== null && activeCallCount > 0 && "An active or unconfirmed call attempt must be resolved before starting another.",
     !dialingEnabled && "Manual calls are disabled by TELEPHONY_DIALING_ENABLED.",
-    !ai.ready && ai.reason,
   ].filter(Boolean);
-  return NextResponse.json({ provider: "vobiz", configured, accountReachable, balance, numberCount: numbers.length, callerIdAssigned, outboundEligible, callerId, inboundEligible, outboundConfigured, statusConfigured, mediaConfigured, publicWebhookReady: webhook.ready, activeCallCount, dialingEnabled, aiReady: ai.ready, aiReadinessCode: ai.code, canStartCall: configured && accountReachable && outboundEligible && outboundConfigured && statusConfigured && mediaConfigured && webhook.ready && activeCallCount === 0 && dialingEnabled && ai.ready, accountError, reasons, message: reasons.length ? reasons.join(" ") : "Ready for a manual call." });
+  const reasons = [...commonReasons, !ai.ready && ai.reason].filter(Boolean);
+  const testNumberReasons = [...commonReasons,
+    !testNumberVerified && "Test-number exception is unavailable.",
+    testNumberVerified && !testAi?.ready && testAi?.reason].filter(Boolean);
+  const commonReady = configured && accountReachable && outboundEligible && outboundConfigured
+    && statusConfigured && mediaConfigured && webhook.ready && activeCallCount === 0 && dialingEnabled;
+  return NextResponse.json({ provider: "vobiz", configured, accountReachable, balance, numberCount: numbers.length, callerIdAssigned, outboundEligible, callerId, inboundEligible, outboundConfigured, statusConfigured, mediaConfigured, publicWebhookReady: webhook.ready, activeCallCount, dialingEnabled, aiReady: ai.ready, aiReadinessCode: ai.code, canStartCall: commonReady && ai.ready, testNumberCanStartCall: commonReady && testNumberVerified && testAi?.ready === true, testNumberReasons, testNumberMessage: testNumberReasons.length ? testNumberReasons.join(" ") : "Ready for a manual test call.", accountError, reasons, message: reasons.length ? reasons.join(" ") : "Ready for a manual call." });
 }

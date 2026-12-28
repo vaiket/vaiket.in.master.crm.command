@@ -115,6 +115,8 @@ export type Database = { public: { Tables: {
     created_at: string;
     expires_at: string;
     settled_at: string | null;
+    track_only: boolean;
+    call_attempt_id: string | null;
   }, {
     id?: string;
     actor_id?: string | null;
@@ -126,6 +128,8 @@ export type Database = { public: { Tables: {
     created_at?: string;
     expires_at: string;
     settled_at?: string | null;
+    track_only?: boolean;
+    call_attempt_id?: string | null;
   }>;
   ai_knowledge_retrieval_sources: Table<{
     id: string;
@@ -1276,6 +1280,7 @@ export type Database = { public: { Tables: {
 }; Views: { [_ in never]: never }; Functions: {
   armor: { Args: { arg0: string }; Returns: string } | { Args: { arg0: string; arg1: string[]; arg2: string[] }; Returns: string };
   crm_admit_vobiz_call: { Args: { p_actor_id: string; p_request_id: string; p_phone: string; p_agent_id: string }; Returns: Json };
+  crm_ai_is_track_only_number: { Args: { p_phone: string }; Returns: boolean };
   crm_append_browser_test_turn: { Args: { p_conversation_id: string; p_agent_id: string; p_user_text: string; p_ai_text: string; p_provider: string; p_latency_ms: number }; Returns: string };
   crm_archive_business_profile: { Args: { p_business_id: string }; Returns: undefined };
   crm_archive_owned_business_profile: { Args: { p_business_id: string }; Returns: undefined };
@@ -1299,6 +1304,7 @@ export type Database = { public: { Tables: {
   crm_record_vobiz_callback: { Args: { p_event_key: string; p_call_id: string; p_status: string; p_occurred_at: string; p_conversation_id: string; p_payload: Json }; Returns: Json };
   crm_recording_storage_summary: { Args: {  }; Returns: Json };
   crm_reserve_ai_budget: { Args: { p_actor_id: string; p_provider: string; p_operation: string; p_estimate_usd: number; p_ttl_seconds?: number }; Returns: string };
+  crm_reserve_ai_budget_for_call: { Args: { p_actor_id: string; p_conversation_id: string; p_agent_id: string; p_call_id: string; p_provider: string; p_operation: string; p_estimate_usd: number; p_ttl_seconds?: number }; Returns: string };
   crm_save_business_profile: { Args: { p_business_id: string; p_profile: Json; p_phones: Json }; Returns: string };
   crm_save_knowledge_base: { Args: { p_id: string; p_values: Json }; Returns: Json };
   crm_save_knowledge_category: { Args: { p_base_id: string; p_id: string; p_values: Json }; Returns: Json };
@@ -1335,7 +1341,7 @@ export type Database = { public: { Tables: {
   pgp_sym_decrypt: { Args: { arg0: string; arg1: string }; Returns: string } | { Args: { arg0: string; arg1: string; arg2: string }; Returns: string };
   pgp_sym_decrypt_bytea: { Args: { arg0: string; arg1: string; arg2: string }; Returns: string } | { Args: { arg0: string; arg1: string }; Returns: string };
   pgp_sym_encrypt: { Args: { arg0: string; arg1: string }; Returns: string } | { Args: { arg0: string; arg1: string; arg2: string }; Returns: string };
-  pgp_sym_encrypt_bytea: { Args: { arg0: string; arg1: string; arg2: string }; Returns: string } | { Args: { arg0: string; arg1: string }; Returns: string };
+  pgp_sym_encrypt_bytea: { Args: { arg0: string; arg1: string; arg2: string }; Returns: string } | { Args: { arg0: string; arg1: string; arg2: string }; Returns: string };
   retrieve_agent_knowledge: { Args: { p_agent_id: string; p_query?: string; p_max_sources?: number }; Returns: Json[] };
 }; Enums: {
   app_role: "admin" | "manager" | "agent";

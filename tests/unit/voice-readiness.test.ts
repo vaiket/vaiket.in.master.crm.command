@@ -7,11 +7,13 @@ import { voiceAiReadiness } from "../../lib/ai/voice-readiness";
 const policy = { enabled: true, organization_monthly_usd: 10, actor_monthly_usd: 2,
   organization_daily_requests: 100, actor_daily_requests: 20,
   organization_concurrency: 2, actor_concurrency: 2 };
-type Usage = { actor_id: string; created_at: string; expires_at: string; state: string; reserved_usd: number; actual_usd: number };
+type Usage = { actor_id: string; created_at: string; expires_at: string; state: string; reserved_usd: number; actual_usd: number; track_only?: boolean };
 function admin(result: { data: typeof policy | null; error?: { code: string } | null }, usage: Usage[] = []) {
   const fake = { from: (table: string) => {
     if (table === "ai_budget_policy") return { select: () => ({ eq: () => ({ maybeSingle: async () => result }) }) };
-    return { select: () => ({ gte: () => ({ limit: async () => ({ data: usage, count: usage.length, error: null }) }) }) };
+    return { select: () => ({ gte: () => ({ eq: () => ({ limit: async () => ({
+      data: usage.filter(row => !row.track_only), count: usage.filter(row => !row.track_only).length, error: null,
+    }) }) }) }) };
   } };
   return fake as unknown as Parameters<typeof voiceAiReadiness>[0];
 }
@@ -32,11 +34,15 @@ test("voice preflight fails closed on configuration and budget policy", async ()
     assert.equal((await voiceAiReadiness(admin({ data: { ...policy, enabled: false } }), "actor")).code, "ai_budget_disabled");
     assert.equal((await voiceAiReadiness(admin({ data: { ...policy, actor_monthly_usd: 0 } }), "actor")).code, "ai_budget_zero_limit");
     assert.equal((await voiceAiReadiness(admin({ data: { ...policy, actor_concurrency: 1 } }), "actor")).code, "ai_budget_stream_concurrency");
+    assert.equal((await voiceAiReadiness(admin({ data: { ...policy, actor_monthly_usd: 0, actor_concurrency: 0 } }), "actor", true)).code, "track_only");
     assert.equal((await voiceAiReadiness(admin({ data: policy }), "actor")).ready, true);
     const active = { actor_id: "actor", created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60_000).toISOString(),
       state: "active", reserved_usd: 0.1, actual_usd: 0 };
     assert.equal((await voiceAiReadiness(admin({ data: policy }, [active]), "actor")).code, "ai_budget_concurrency");
     assert.equal((await voiceAiReadiness(admin({ data: policy }, [{ ...active, state: "settled", actual_usd: 1.9 }]), "actor")).code, "ai_budget_exhausted");
+    assert.equal((await voiceAiReadiness(admin({ data: policy }, [{ ...active, track_only: true, state: "settled", actual_usd: 100 }]), "actor")).ready, true);
+    process.env.AI_SPENDING_KILL_SWITCH = "true";
+    assert.equal((await voiceAiReadiness(admin({ data: policy }), "actor", true)).code, "ai_spending_disabled");
   } finally {
     for (const [name, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[name]; else process.env[name] = value;
