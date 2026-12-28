@@ -10,13 +10,14 @@ previous=$(readlink -f /opt/vaiket/current || true)
 candidate="/opt/vaiket/.current-$version-$$"
 ln -s "$release" "$candidate"
 mv -Tf "$candidate" /opt/vaiket/current
-systemctl restart vaiket-crm.service vaiket-voice.service
 healthy=false
-for attempt in {1..20}; do
+if systemctl restart vaiket-crm.service vaiket-voice.service; then
+ for attempt in {1..20}; do
   if curl --silent --fail --max-time 3 http://127.0.0.1:3000/api/health/ready >/dev/null \
     && curl --silent --fail --max-time 3 http://127.0.0.1:8787/healthz >/dev/null; then healthy=true; break; fi
   sleep 2
-done
+ done
+fi
 if [[ $healthy != true ]]; then
   echo 'New release failed local readiness checks.' >&2
   if [[ -n $previous && -d $previous ]]; then
