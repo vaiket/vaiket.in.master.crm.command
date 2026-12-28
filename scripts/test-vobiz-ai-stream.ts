@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { once } from "node:events";
 import { WebSocketServer } from "ws";
 import { SarvamLiveTtsSession } from "../lib/ai/sarvam-live-tts";
+import { ProviderError } from "../lib/ai/provider-error";
 import { acquireSarvamCall, closeSarvamCall } from "../lib/ai/sarvam-call-pool";
 
 process.env.SARVAM_API_KEY = "offline-protocol-test-key";
@@ -69,7 +70,7 @@ const disconnectedConfig = { ...pooledConfig, callId: "synthetic-call-disconnect
 const disconnectedTurn = await acquireSarvamCall(disconnectedConfig, () => undefined, new AbortController().signal);
 disconnectNextFlush = true;
 disconnectedTurn.sendText("Synthetic provider outage.");
-await assert.rejects(disconnectedTurn.flush(), /socket closed/u);
+await assert.rejects(disconnectedTurn.flush(), (error: unknown) => error instanceof ProviderError && error.code.startsWith("ws_closed_"));
 disconnectedTurn.close();
 await new Promise((resolve) => server.close(resolve));
 console.log(JSON.stringify({ result: "passed", network: "local fake Sarvam WebSocket", audioCodec: "mulaw", sampleRate: 8000, textChunks: 1, audioChunks: audio.length, isolatedTurns: 2, lateAudioCrossTurn: false, disconnectRecovery: "active turn rejected and socket discarded" }));

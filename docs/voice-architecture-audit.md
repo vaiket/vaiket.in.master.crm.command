@@ -4,6 +4,8 @@ Prepared 2026-12-27. Scope: repository inspection and offline local tests only. 
 
 **Status update:** The observations below describe the Milestone 05 baseline. Milestone 06 has since implemented phrase-level Groq-to-Sarvam streaming, per-call TTS reuse, adaptive endpoint thresholds, cancellation and durable asynchronous turn persistence. See the [Milestone 06 implementation report](./voice-engine-m06-report.md) for current code behavior and verification boundaries; live-provider and production findings below remain unverified.
 
+**Port update for release use:** Production CRM now targets `127.0.0.1:5000`; port 3000 belongs to the independent SaaS. The diagram below reflects the release target while the Milestone 05 findings remain historical.
+
 ## Verified stack and execution path
 
 | Component | Repository evidence | Actual role |
@@ -18,7 +20,7 @@ Prepared 2026-12-27. Scope: repository inspection and offline local tests only. 
 
 ```mermaid
 flowchart LR
-  Staff[CRM staff] -->|POST calls; dialing gate| CRM[Next.js CRM :3000]
+  Staff[CRM staff] -->|POST calls; dialing gate| CRM[Next.js CRM :5000]
   CRM -->|HTTPS Voice API| V[Vobiz]
   V -->|HTTPS answer and events| CF[Cloudflare ingress]
   CF -->|voice.vaiket.in| Edge[Voice edge :8787]

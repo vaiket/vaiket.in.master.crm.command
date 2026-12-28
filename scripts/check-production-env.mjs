@@ -23,13 +23,16 @@ for (const name of ["VOBIZ_MEDIA_SECRET", "VOBIZ_CALLBACK_CONTEXT_SECRET", "VOBI
   if (!/^[a-f0-9]{64}$/i.test(value)) errors.push(`${name} must be an independently generated 32-byte hex secret`);
 }
 if (new Set([process.env.VOBIZ_MEDIA_SECRET, process.env.VOBIZ_CALLBACK_CONTEXT_SECRET, process.env.VOBIZ_EDGE_SECRET]).size !== 3) errors.push("Voice secrets must be distinct");
-if (process.env.VOBIZ_CRM_INTERNAL_ORIGIN !== "http://127.0.0.1:3000") errors.push("VOBIZ_CRM_INTERNAL_ORIGIN must use the loopback CRM");
+if (process.env.VOBIZ_CRM_INTERNAL_ORIGIN !== "http://127.0.0.1:5000") errors.push("VOBIZ_CRM_INTERNAL_ORIGIN must use the loopback CRM on port 5000");
 if (process.env.DIALING_ENABLED !== "false") errors.push("Legacy DIALING_ENABLED must be false");
 for (const name of ["TELEPHONY_DIALING_ENABLED", "AI_SPENDING_ENABLED", "AI_SPENDING_KILL_SWITCH"]) {
   if (!["true", "false"].includes(process.env[name])) errors.push(`${name} must explicitly be true or false`);
 }
 if (process.env.AI_SPENDING_ENABLED === "true" && process.env.AI_SPENDING_KILL_SWITCH === "false" && !edge) {
   for (const name of ["GROQ_API_KEY", "SARVAM_API_KEY"]) if (!process.env[name]?.trim()) errors.push(`${name} is required for voice AI`);
+}
+if (!edge && process.env.CRM_PUBLIC_ORIGIN !== "https://command.vaiket.in") {
+  errors.push("CRM_PUBLIC_ORIGIN must be https://command.vaiket.in");
 }
 if (!edge) try {
   const url = new URL(process.env.NEXT_PUBLIC_SUPABASE_URL ?? "");

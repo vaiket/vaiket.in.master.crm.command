@@ -13,6 +13,7 @@ import { reserveAiBudget, sarvamCostUsd, settleAiBudget, withAiBudgetActor } fro
 import { deliverVoiceTurns, enqueueVoiceTurn, stableVoiceTurnId, voiceTurnSpoolStats } from "../../../../../lib/telephony/voice-turn-spool";
 import { voiceNowMs, voiceTraceDurations, type VoiceTrace } from "../../../../../lib/telephony/voice-trace";
 import { voiceAudioQueueSnapshot } from "../../../../../lib/ai/voice-audio-stream";
+import { voiceFailure } from "../../../../../lib/ai/voice-diagnostics";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -83,8 +84,9 @@ async function loadAgent(admin: Admin, agentId: string) {
 async function loadConversationContext(admin: Admin, conversationId: string) {
   const cached = contextCache.get(conversationId);
   if (cached && cached.expiresAt > Date.now()) return cached.value;
-  const { data } = await admin.from("conversation_messages").select("sender,content").eq("conversation_id", conversationId).order("created_at", { ascending: true }).limit(30);
-  const value = (data ?? []) as ConversationMessage[];
+  const { data, error } = await admin.from("conversation_messages").select("sender,content").eq("conversation_id", conversationId).order("created_at", { ascending: false }).limit(30);
+  if (error) throw new Error("Conversation context could not be loaded.");
+  const value = ((data ?? []) as ConversationMessage[]).reverse();
   contextCache.set(conversationId, { expiresAt: Date.now() + CONTEXT_CACHE_TTL_MS, value });
   evictExpiredAndOldest(contextCache, 200);
   return value;
@@ -144,7 +146,8 @@ async function persistTurn(admin: Admin, input: { callId: string; conversationId
     if (messages.error || events.error) throw new Error("Could not persist the live call transcript.");
     rememberMessages(conversationId, greeting ? [{ sender: "ai", content: responseText }] : [{ sender: "customer", content: text }, { sender: "ai", content: responseText }]);
   }
-  await admin.from("conversations").update({ last_message_at: new Date().toISOString(), status: "open" }).eq("id", conversationId);
+  const updated = await admin.from("conversations").update({ last_message_at: new Date().toISOString() }).eq("id", conversationId);
+  if (updated.error) throw new Error("Conversation activity could not be persisted.");
 }
 
 async function persistAssistant(admin: Admin, input: { callId: string; conversationId: string; agent: AgentConfig; responseText: string; provider: string }) {
@@ -157,7 +160,8 @@ async function persistAssistant(admin: Admin, input: { callId: string; conversat
     if (message.error || event.error) throw new Error("Could not persist AI transcript.");
     rememberMessages(conversationId, [{ sender: "ai", content: responseText }]);
   }
-  await admin.from("conversations").update({ last_message_at: new Date().toISOString(), status: "open" }).eq("id", conversationId);
+  const updated = await admin.from("conversations").update({ last_message_at: new Date().toISOString() }).eq("id", conversationId);
+  if (updated.error) throw new Error("Conversation activity could not be persisted.");
 }
 
 async function persistLatencyAndCost(admin: Admin, input: { callId: string; conversationId: string; agentId: string; latency: Record<string, number | null>; sttCostUsd: number; llmCostUsd: number; sarvamCost: number; sarvamCurrency: "INR"; sttSeconds: number; promptTokens: number; completionTokens: number; ttsCharacters: number }) {
@@ -194,6 +198,7 @@ async function streamLlmReply(input: {
         onDelta, signal: llmSignal, onRequest: () => { trace.llmRequest = voiceNowMs(); },
         onFirstToken: () => { if (!trace.llmFirstToken) trace.llmFirstToken = voiceNowMs(); } }),
       onTrace: stage => { if (stage === "first_tts_phrase") trace.firstTtsPhrase = voiceNowMs(); else trace.firstAudio = voiceNowMs(); },
+      onFailure: (error, stage) => console.error(JSON.stringify({ level: "error", event: "vobiz_audio_stream_failed", ...voiceFailure(error, stage) })),
       onLlmComplete: async answer => {
         const responseText = answer.text.trim();
         if (!responseText) throw new Error("The AI returned an empty response.");
@@ -284,6 +289,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ preloaded: true, agentCached: true, contextCached: true, ttsMode: "http_stream" });
   }
 
+  let stage = body.greeting ? "greeting_tts" : "stt";
   try {
     let text = "";
     let transcribedLanguage: string | null = null;
@@ -292,6 +298,7 @@ export async function POST(request: Request) {
     let sttSeconds = 0;
     const contextStarted = Date.now();
     const historyPromise = body.conversationId ? loadConversationContext(admin, body.conversationId) : Promise.resolve([] as ConversationMessage[]);
+    void historyPromise.catch(() => undefined);
     if (body.greeting) {
       const responseText = agent.greeting?.trim() || "Hello, I'm calling from Vaiket. How can I help you today?";
       const model = process.env.SARVAM_TTS_MODEL === "bulbul:v3" ? "bulbul:v3" as const : "bulbul:v4-flash" as const;
@@ -325,9 +332,10 @@ export async function POST(request: Request) {
       if (body.conversationId) await admin.from("call_events").insert({ event_type: "vobiz.stt_no_speech", payload: { CallUUID: body.callId, conversationId: body.conversationId, sttMs, audioBytes: audioBytes.length } });
       return NextResponse.json({ error: "No speech was detected.", latency: { sttMs } }, { status: 422 });
     }
+    stage = "knowledge";
     const knowledgeResult = await admin.rpc("retrieve_agent_knowledge", { p_agent_id: agent.id, p_query: text, p_max_sources: 8 });
     const contextLoadMs = Date.now() - contextStarted;
-    if (knowledgeResult.error) return NextResponse.json({ error: "Agent knowledge retrieval failed." }, { status: 503 });
+    if (knowledgeResult.error) return NextResponse.json({ error: "Agent knowledge retrieval failed.", stage: "knowledge", provider: "crm", code: "knowledge_unavailable" }, { status: 503 });
     const system = [
       agent.system_prompt,
       agent.master_instructions ? `Mandatory agent instructions:\n${agent.master_instructions}` : "",
@@ -342,6 +350,7 @@ export async function POST(request: Request) {
     }
     if (knowledgeResult.data?.length) messages[0].content += `\n\nApproved knowledge:\n${knowledgeResult.data.map((row: { source_type: string; title: string; content: string }) => `[${row.source_type}] ${row.title}\n${row.content}`).join("\n\n")}`;
     messages.push({ role: "user", content: text });
+    stage = "llm_tts";
     if (body.streamAudio && body.conversationId) {
       return await streamLlmReply({ agent, callId: body.callId, conversationId: body.conversationId, turnId, messages, text, language: transcribedLanguage, sttMs: sttMs ?? 0, sttCostUsd, sttSeconds, agentLoadMs, contextLoadMs, routeStarted, aiRetryAttempts, signal: request.signal, trace });
     }
@@ -361,8 +370,9 @@ export async function POST(request: Request) {
     }
     return NextResponse.json({ transcript: text, response: responseText, audio: tts.audioContent, audioCodec: tts.codec, sampleRate: tts.sampleRate, contentType: tts.contentType, allowInterruptions: agent.allow_interruptions !== false, latency });
   } catch (error) {
-    console.error("Vobiz media turn failed:", error instanceof Error ? error.name : "unknown");
-    return NextResponse.json({ error: "AI media turn failed." }, { status: 502 });
+    const failure = voiceFailure(error, stage);
+    console.error(JSON.stringify({ level: "error", event: "vobiz_media_turn_failed", ...failure }));
+    return NextResponse.json({ error: "AI media turn failed.", ...failure }, { status: failure.stage === "budget" ? 503 : 502 });
   }
   });
 }

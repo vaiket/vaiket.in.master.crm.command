@@ -8,6 +8,8 @@
 
 **Production dialing:** must remain disabled
 
+**Port update for release use:** CRM now targets `127.0.0.1:5000` and Voice Engine remains on `127.0.0.1:8787`; the independent SaaS retains port 3000. The test observations below remain Milestone 07 evidence.
+
 ## Executive result
 
 The local voice changes and offline verification passed. The completed one-hour, 50-session lifecycle soak had no edge errors, and all sessions were reclaimed after shutdown. The 10- and 25-session one-minute runs also passed. The repository test suite, TypeScript check, lint, and optimized Next build passed on Node.js 24.13.0.
@@ -169,7 +171,7 @@ Enable `vaiket-tunnel.service` only after the Named Tunnel configuration and its
 
 Build-time values are only `NEXT_PUBLIC_SUPABASE_URL` and `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`; all provider, service-role, Tigris, tunnel, and backup credentials remain server-side. Keep `TELEPHONY_DIALING_ENABLED=false`, `DIALING_ENABLED=false`, `VOBIZ_MEDIA_SIMULATION=false`, and `AI_SPENDING_KILL_SWITCH=true`.
 
-CRM binds `127.0.0.1:3000`, voice edge binds `127.0.0.1:8787`; do not open either port in the firewall. Install and enable the prepared CRM/voice services, `vaiket-turn-spool.timer`, and monitor timer only after review. The units restart failed services; validate state-directory ownership and journald limits on a disposable Ubuntu host first. The current monitoring unit writes checks to journald but has no external alert destination.
+CRM binds `127.0.0.1:5000`, voice edge binds `127.0.0.1:8787`; do not open either port in the firewall. Install and enable the prepared CRM/voice services, `vaiket-turn-spool.timer`, and monitor timer only after review. The units restart failed services; validate state-directory ownership and journald limits on a disposable Ubuntu host first. The current monitoring unit writes checks to journald but has no external alert destination.
 
 ### Environment and secret inventory
 
@@ -179,7 +181,7 @@ Keep the example templates as name-only references and create separate root-owne
 | --- | --- | --- |
 | Next build | `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY` | These are the only public build-time settings. Use the production project URL and publishable key. |
 | CRM server | `SUPABASE_SECRET_KEY`, `GROQ_API_KEY`, `SARVAM_API_KEY` | Server-only credentials. Keep Supabase's secret/service credential and provider keys out of `NEXT_PUBLIC_*`, browser bundles, and logs. |
-| Voice edge | `VOBIZ_EDGE_PORT`, `VOBIZ_CRM_INTERNAL_ORIGIN`, `VOBIZ_MEDIA_SECRET`, `VOBIZ_EDGE_SECRET`, `VOBIZ_RECORDING_SPOOL_DIR`, `VOBIZ_TURN_SPOOL_DIR` | Bind edge locally; point CRM origin to `http://127.0.0.1:3000`; use unique high-entropy secrets shared only with the corresponding CRM routes. Persist both spool directories across releases. |
+| Voice edge | `VOBIZ_EDGE_PORT`, `VOBIZ_CRM_INTERNAL_ORIGIN`, `VOBIZ_MEDIA_SECRET`, `VOBIZ_EDGE_SECRET`, `VOBIZ_RECORDING_SPOOL_DIR`, `VOBIZ_TURN_SPOOL_DIR` | Bind edge locally; point CRM origin to `http://127.0.0.1:5000`; use unique high-entropy secrets shared only with the corresponding CRM routes. Persist both spool directories across releases. |
 | Tigris recording store | `TIGRIS_ENDPOINT`, `TIGRIS_REGION`, `TIGRIS_BUCKET_NAME`, `TIGRIS_ACCESS_KEY_ID`, `TIGRIS_SECRET_ACCESS_KEY` | Use a production bucket and scoped credentials. `TIGRIS_BUCKET` is a legacy alias in the backend template; standardize on `TIGRIS_BUCKET_NAME` for this application. |
 | Vobiz callbacks and manual call path | `VOBIZ_AUTH_ID`, `VOBIZ_AUTH_TOKEN`, `VOBIZ_FROM_NUMBER`, `VOBIZ_ANSWER_URL`, `VOBIZ_STATUS_CALLBACK_URL`, `VOBIZ_MEDIA_WS_URL`, `VOBIZ_CALLBACK_CONTEXT_SECRET` | Configure only after callback host and signatures are verified. Use `https://voice.vaiket.in/api/telephony/vobiz/answer`, `https://voice.vaiket.in/api/telephony/vobiz/events`, and `wss://voice.vaiket.in/ws`. Keep both `TELEPHONY_DIALING_ENABLED=false` and `DIALING_ENABLED=false` throughout deployment and acceptance. |
 | Spend and simulation gates | `AI_SPENDING_ENABLED`, `AI_SPENDING_KILL_SWITCH`, `VOBIZ_MEDIA_SIMULATION` | Set `false`, `true`, and `false`, respectively, until separate staged acceptance. |
@@ -191,7 +193,7 @@ Keep the example templates as name-only references and create separate root-owne
 
 Keep one persistent Named Tunnel, with the repository ingress template’s default-404 rule:
 
-- `command.vaiket.in` → `http://127.0.0.1:3000`
+- `command.vaiket.in` → `http://127.0.0.1:5000`
 - `voice.vaiket.in` → `http://127.0.0.1:8787`
 
 After approved Cloudflare account access, install the tunnel UUID and credentials under `/etc/cloudflared`, validate the config, then create routes:
@@ -213,7 +215,7 @@ Do not put an interactive Cloudflare Access challenge in front of Vobiz callback
 
 ### 5. Smoke tests, controlled calls, benchmarking, and rollback
 
-Before any call, verify locally that CRM and edge health endpoints return success, the tunnel resolves both hostnames, and Vobiz signatures/replay behavior pass a non-call callback test. The approved release script performs a symlink swap, restarts CRM and voice, and checks `127.0.0.1:3000/api/health/ready` plus `127.0.0.1:8787/healthz`. No deployment downtime has been measured; reserve a two-minute window for service restart/readiness and budget separate time for database lock preflights.
+Before any call, verify locally that CRM and edge health endpoints return success, the tunnel resolves both hostnames, and Vobiz signatures/replay behavior pass a non-call callback test. The approved release script performs a symlink swap, restarts CRM and voice, and checks `127.0.0.1:5000/api/health/ready` plus `127.0.0.1:8787/healthz`. No deployment downtime has been measured; reserve a two-minute window for service restart/readiness and budget separate time for database lock preflights.
 
 Only after manual acceptance and separate call approval:
 
@@ -233,7 +235,7 @@ candidate="/opt/vaiket/.rollback-$(date +%s)-$$"
 ln -s "$previous" "$candidate"
 mv -Tf "$candidate" /opt/vaiket/current
 sudo systemctl restart vaiket-crm.service vaiket-voice.service
-curl --fail --max-time 3 http://127.0.0.1:3000/api/health/ready
+curl --fail --max-time 3 http://127.0.0.1:5000/api/health/ready
 curl --fail --max-time 3 http://127.0.0.1:8787/healthz
 ```
 

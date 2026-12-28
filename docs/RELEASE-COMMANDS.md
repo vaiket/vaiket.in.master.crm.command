@@ -1,8 +1,14 @@
 # Disabled release commands
 
-The database reconciliation is already applied. Do not run migrations again for
+**Historical procedure.** For the frozen consolidated release, use [the current checklist](consolidated-release-checklist-20261228.md) and [manual procedure](manual-consolidated-release-20261228.md). Their NO-GO gates take precedence over the commands below.
+
+These commands manage only Vaiket CRM on `127.0.0.1:5000` and Voice Engine on `127.0.0.1:8787`. The independent Vaiket SaaS remains on port 3000; do not restart or replace it. Activation requires a prior `/opt/vaiket/current` CRM/Voice release for temporary rollback protection.
+
+The earlier database reconciliation is already applied. Do not rerun those migrations for
 the existing project. GitHub branch tip was checked read-only; the local release
 descends from it. Use a normal push; do not force-push or merge to another branch.
+The later CDR recovery migration is not part of that completed reconciliation;
+it requires its own reviewed, approved application within the consolidated release.
 
 On Windows, from this repository:
 
@@ -44,7 +50,7 @@ sudo systemctl daemon-reload
 sudo bash infra/deploy/activate-release.sh voice-20261228-disabled
 sudo systemctl enable vaiket-crm vaiket-voice
 sudo systemctl enable --now vaiket-turn-spool.timer
-curl --fail http://127.0.0.1:3000/api/health/ready
+curl --fail http://127.0.0.1:5000/api/health/ready
 curl --fail http://127.0.0.1:8787/healthz
 sudo journalctl -u vaiket-crm -u vaiket-voice -n 40 --no-pager
 ```

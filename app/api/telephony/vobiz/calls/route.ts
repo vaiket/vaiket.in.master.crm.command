@@ -4,7 +4,9 @@ import { isAuthError, requireStaff } from "../../../../../lib/server/auth";
 import { normalizeE164, probeVobizAnswerEndpoint, VobizHttpError, VobizTransportError, vobizCredentials } from "../../../../../lib/telephony/vobiz";
 import { signCallbackContext } from "../../../../../lib/telephony/callback-context";
 import { vobizProvider } from "../../../../../lib/telephony/vobiz-provider";
+import { reconcileActiveVobizCalls } from "../../../../../lib/telephony/vobiz-reconciliation";
 import { createAdminClient } from "../../../../../lib/supabase/admin";
+import { voiceAiReadiness } from "../../../../../lib/ai/voice-readiness";
 import { rateLimit } from "../../../../../lib/server/rate-limit";
 
 type CallBody = {
@@ -66,6 +68,12 @@ export async function POST(request: Request) {
   if (!webhook.ready) return NextResponse.json({ error: webhook.reason }, { status: 503 });
   const admin = createAdminClient();
   if (!admin) return NextResponse.json({ error: "Call admission service unavailable." }, { status: 503 });
+  const ai = await voiceAiReadiness(admin, auth.userId);
+  if (!ai.ready) return NextResponse.json({ error: ai.reason, code: ai.code }, { status: 503 });
+
+  // A missing hangup callback must not block the next manual call once Vobiz has a completed CDR.
+  try { await reconcileActiveVobizCalls(admin); }
+  catch { return NextResponse.json({ error: "Call-state reconciliation is unavailable. Review the current call before retrying." }, { status: 503 }); }
 
   // Admission, eligibility, call history and conversation creation are one database transaction.
   const { data: admitted, error: admissionError } = await admin.rpc("crm_admit_vobiz_call", {
@@ -105,7 +113,7 @@ export async function POST(request: Request) {
   let providerAccepted = false;
   try {
     try {
-      const crmOrigin = process.env.VOBIZ_CRM_INTERNAL_ORIGIN?.trim() || "http://127.0.0.1:3000";
+      const crmOrigin = process.env.VOBIZ_CRM_INTERNAL_ORIGIN?.trim() || (process.env.NODE_ENV === "production" ? "http://127.0.0.1:5000" : "http://127.0.0.1:3000");
       const warmed = await fetch(`${crmOrigin}/api/telephony/vobiz/media-turn`, {
         method: "POST", headers: { "content-type": "application/json", "x-vobiz-edge-secret": process.env.VOBIZ_EDGE_SECRET ?? "" },
         body: JSON.stringify({ callId: admission.providerCallId ?? admission.callHistoryId, agentId: agent.id, conversationId: admission.conversationId, preload: true }),

@@ -4,6 +4,8 @@
 
 **Voice callbacks and WSS:** `voice.vaiket.in`
 
+**Production ports:** CRM `127.0.0.1:5000`; Voice Engine `127.0.0.1:8787`. The independent Vaiket SaaS retains port 3000 and is outside this release.
+
 **Release state:** **NO-GO pending listed blockers and independent approvals**
 
 **Dialing and AI spend:** remain disabled until explicitly accepted
@@ -54,6 +56,7 @@ Both `TIGRIS_ACCESS_KEY_ID` and `TIGRIS_SECRET_ACCESS_KEY` were non-empty in his
    - Apply/verify `202612270010_production_security.sql`.
    - Apply/verify `202612270011_ai_budget.sql` with AI spending disabled.
    - Apply/verify `202612270012_recording_delivery.sql` after validating current recording rows, object keys, and retention.
+   - Review `202612280003_vobiz_cdr_reconciliation.sql` against the reconciled live schema and apply it only in the same approved release window after its isolated SQL regression and backup gate pass.
 7. Recheck schema, policies, grants, row counts, relationships, and migration ledger after every migration.
 
 No migration may reset, truncate, delete, or overwrite existing CRM data. Database rollback is a separately approved restore/cutover or forward correction, never an automatic code rollback.
@@ -68,14 +71,14 @@ No migration may reset, truncate, delete, or overwrite existing CRM data. Databa
 
 ## 5. Prepare the VPS and secrets
 
-1. Provision the approved Ubuntu 24.04 VPS. Restrict SSH to named operators and SSH keys; disable password SSH and root login. Apply host updates and enable a host firewall with only approved SSH and outbound tunnel traffic. Do not expose ports 3000 or 8787 publicly.
+1. Provision the approved Ubuntu 24.04 VPS. Restrict SSH to named operators and SSH keys; disable password SSH and root login. Apply host updates and enable a host firewall with only approved SSH and outbound tunnel traffic. Do not expose CRM port 5000 or Voice Engine port 8787 publicly; leave the independent SaaS on port 3000 unchanged.
 2. Confirm disk capacity and ownership for releases, `/var/lib/vaiket/crm/turn-spool`, `/var/lib/vaiket/voice/spool`, and backup staging. Set retention/alert thresholds before moving recordings.
 3. Install Node.js **24.13.0** at `/opt/vaiket/node-v24.13.0`. Verify `node --version` and native WebSocket support.
 4. Install the restricted service accounts `vaiket-crm`, `vaiket-voice`, `vaiket-tunnel`, and `vaiket-monitor`.
 5. Create root-owned mode-`0600` environment files under `/etc/vaiket`; never copy developer `.env.local` files. Separate CRM, voice, tunnel, monitor, and backup credentials.
 6. Public build settings only: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY`.
 7. Server-only CRM settings: `SUPABASE_SECRET_KEY`, `GROQ_API_KEY`, `SARVAM_API_KEY`.
-8. Voice settings: `VOBIZ_AUTH_ID`, `VOBIZ_AUTH_TOKEN`, `VOBIZ_FROM_NUMBER`, `VOBIZ_MEDIA_SECRET`, `VOBIZ_EDGE_SECRET`, `VOBIZ_CALLBACK_CONTEXT_SECRET`, `VOBIZ_CRM_INTERNAL_ORIGIN=http://127.0.0.1:3000`, `VOBIZ_EDGE_PORT=8787`, `VOBIZ_RECORDING_SPOOL_DIR=/var/lib/vaiket/voice/spool`, `VOBIZ_TURN_SPOOL_DIR=/var/lib/vaiket/crm/turn-spool`, `TIGRIS_ENDPOINT`, `TIGRIS_REGION`, `TIGRIS_BUCKET_NAME`, and the rotated Tigris key pair.
+8. Voice settings: `VOBIZ_AUTH_ID`, `VOBIZ_AUTH_TOKEN`, `VOBIZ_FROM_NUMBER`, `VOBIZ_MEDIA_SECRET`, `VOBIZ_EDGE_SECRET`, `VOBIZ_CALLBACK_CONTEXT_SECRET`, `VOBIZ_CRM_INTERNAL_ORIGIN=http://127.0.0.1:5000`, `VOBIZ_EDGE_PORT=8787`, `VOBIZ_RECORDING_SPOOL_DIR=/var/lib/vaiket/voice/spool`, `VOBIZ_TURN_SPOOL_DIR=/var/lib/vaiket/crm/turn-spool`, `TIGRIS_ENDPOINT`, `TIGRIS_REGION`, `TIGRIS_BUCKET_NAME`, and the rotated Tigris key pair.
 9. Keep dialing, media simulation, and AI spend flags as stated in step 0. Keep secrets server-side. Set callback values only after the named tunnel and TLS routes are ready.
 10. Validate required environment names with `scripts/check-production-env.mjs`. Confirm no temporary tunnel URL, localhost public callback, developer URL, or secret appears in the source archive or public build.
 
@@ -86,8 +89,8 @@ No migration may reset, truncate, delete, or overwrite existing CRM data. Databa
 3. Install the reviewed units from `infra/systemd/` and validate them with `systemd-analyze verify`: CRM, voice, tunnel, turn-spool service/timer, and monitor service/timer.
 4. Confirm service users, state directory ownership, persistent spool paths, journald retention, and restart policy. No unit may have permission to write outside its state or release needs.
 5. After the separate deployment approval, enable CRM, voice, `vaiket-turn-spool.timer`, and `vaiket-monitor.timer`. Do not enable the tunnel until its approved routes exist.
-6. Run `infra/deploy/activate-release.sh <version>`. It swaps the release symlink, restarts CRM and voice, checks local readiness, and restores the prior symlink if readiness fails.
-7. Confirm `http://127.0.0.1:3000/api/health/ready` and `http://127.0.0.1:8787/healthz` return success locally. Keep outbound dialing disabled.
+6. Run `infra/deploy/activate-release.sh <version>` only when `/opt/vaiket/current` points to a prior healthy Vaiket CRM/Voice release. It keeps a temporary rollback symlink during activation, restarts only `vaiket-crm.service` and `vaiket-voice.service`, checks local readiness, and restores the prior release if readiness fails or the script exits early. It does not restart the independent SaaS.
+7. Confirm `http://127.0.0.1:5000/api/health/ready` and `http://127.0.0.1:8787/healthz` return success locally. Keep outbound dialing disabled.
 
 The monitor currently writes check results to journald; external alert delivery has not been configured or verified. Do not treat local readiness as monitoring acceptance.
 
@@ -96,7 +99,7 @@ The monitor currently writes check results to journald; external alert delivery 
 1. In the approved Cloudflare account, create or select one persistent Named Tunnel and store its UUID credential JSON under `/etc/cloudflared` with root ownership and restrictive permissions.
 2. Install `infra/cloudflared/vaiket-named-tunnel.example.yml` as `/etc/cloudflared/vaiket.yml`, replacing only the tunnel UUID/path. Preserve its default 404 ingress.
 3. Confirm ingress exactly maps:
-   - `command.vaiket.in` → `http://127.0.0.1:3000`
+   - `command.vaiket.in` → `http://127.0.0.1:5000`
    - `voice.vaiket.in` → `http://127.0.0.1:8787`
 4. Validate using `cloudflared tunnel ingress validate --config /etc/cloudflared/vaiket.yml`.
 5. Only after explicit DNS approval, create the two named-tunnel DNS routes for `command.vaiket.in` and `voice.vaiket.in`. Do not expose origin ports.

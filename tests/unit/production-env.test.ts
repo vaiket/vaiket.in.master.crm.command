@@ -9,6 +9,7 @@ const base = {
   PATH: process.env.PATH,
   SystemRoot: process.env.SystemRoot,
   NODE_ENV: "production" as const,
+  CRM_PUBLIC_ORIGIN: "https://command.vaiket.in",
   NEXT_PUBLIC_SUPABASE_URL: "https://example.supabase.co",
   NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY: "test-publishable-key",
   SUPABASE_SECRET_KEY: "test-server-key",
@@ -21,7 +22,7 @@ const base = {
   VOBIZ_MEDIA_SECRET: "a".repeat(64),
   VOBIZ_CALLBACK_CONTEXT_SECRET: "b".repeat(64),
   VOBIZ_EDGE_SECRET: "c".repeat(64),
-  VOBIZ_CRM_INTERNAL_ORIGIN: "http://127.0.0.1:3000",
+  VOBIZ_CRM_INTERNAL_ORIGIN: "http://127.0.0.1:5000",
   VOBIZ_ANSWER_URL: "https://voice.vaiket.in/api/telephony/vobiz/answer",
   VOBIZ_STATUS_CALLBACK_URL: "https://voice.vaiket.in/api/telephony/vobiz/events",
   VOBIZ_MEDIA_WS_URL: "wss://voice.vaiket.in/ws",
@@ -58,6 +59,7 @@ test("production rejects weak, reused secrets and public internal origins", () =
   assert.equal(check({ VOBIZ_EDGE_SECRET: "short" }).status, 1);
   assert.equal(check({ VOBIZ_EDGE_SECRET: base.VOBIZ_MEDIA_SECRET }).status, 1);
   assert.equal(check({ VOBIZ_CRM_INTERNAL_ORIGIN: "https://example.com" }).status, 1);
+  assert.equal(check({ VOBIZ_CRM_INTERNAL_ORIGIN: "http://127.0.0.1:3000" }).status, 1);
   assert.equal(check({ VOBIZ_MEDIA_WS_URL: "wss://voice.vaiket.in/ws?unsafe=1" }).status, 1);
   assert.equal(check({ DIALING_ENABLED: "true" }).status, 1);
 });
@@ -70,4 +72,13 @@ test("edge validation requires persistent spool and provider authentication", ()
   assert.equal(run({}).status, 0);
   assert.equal(run({ VOBIZ_AUTH_TOKEN: "" }).status, 1);
   assert.equal(run({ VOBIZ_RECORDING_SPOOL_DIR: "relative" }).status, 1);
+});
+
+test("CRM production requires the canonical HTTPS public origin", () => {
+  assert.equal(check({ CRM_PUBLIC_ORIGIN: "" }).status, 1);
+  assert.equal(check({ CRM_PUBLIC_ORIGIN: "http://command.vaiket.in" }).status, 1);
+  assert.equal(check({ CRM_PUBLIC_ORIGIN: "https://localhost:5000" }).status, 1);
+  assert.equal(check({ CRM_PUBLIC_ORIGIN: "https://example.com" }).status, 1);
+  assert.equal(check({ CRM_PUBLIC_ORIGIN: "https://command.vaiket.in/login" }).status, 1);
+  assert.equal(check({ CRM_PUBLIC_ORIGIN: "https://command.vaiket.in" }).status, 0);
 });

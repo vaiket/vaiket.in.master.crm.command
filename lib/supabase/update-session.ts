@@ -19,7 +19,9 @@ export async function updateSession(request: NextRequest) {
 
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY ?? process.env.NEXT_PUBLIC_SUPABASE_ANON_KEY;
-  if (!url || !key) return response;
+  if (!url || !key) {
+    return new NextResponse("Service unavailable", { status: 503 });
+  }
   const supabase = createServerClient(url, key, {
     cookies: {
       getAll: () => request.cookies.getAll(),
@@ -32,7 +34,27 @@ export async function updateSession(request: NextRequest) {
   });
   const { data: { user } } = await supabase.auth.getUser();
   const isLogin = pathname === "/login";
-  if (!user && !isLogin) { const loginUrl = request.nextUrl.clone(); loginUrl.pathname = "/login"; loginUrl.searchParams.set("next", pathname); return NextResponse.redirect(loginUrl); }
-  if (user && isLogin) { const loginUrl = request.nextUrl.clone(); loginUrl.pathname = "/"; loginUrl.search = ""; return NextResponse.redirect(loginUrl); }
+  if ((!user && !isLogin) || (user && isLogin)) {
+    const origin = process.env.CRM_PUBLIC_ORIGIN;
+    if (process.env.NODE_ENV === "production" && origin !== "https://command.vaiket.in") {
+      return new NextResponse("Service unavailable", { status: 503 });
+    }
+
+    const target = new URL(
+      user ? "/" : "/login",
+      origin || request.nextUrl.origin,
+    );
+
+    if (!user) {
+      target.searchParams.set("next", pathname);
+    }
+
+    const redirect = NextResponse.redirect(target);
+    response.cookies.getAll().forEach((cookie) => {
+      redirect.cookies.set(cookie);
+    });
+
+    return redirect;
+  }
   return response;
 }

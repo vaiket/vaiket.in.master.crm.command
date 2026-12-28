@@ -1,0 +1,54 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { ProviderError } from "../../lib/ai/provider-error";
+import { voiceFailure } from "../../lib/ai/voice-diagnostics";
+import { voiceAiReadiness } from "../../lib/ai/voice-readiness";
+
+const policy = { enabled: true, organization_monthly_usd: 10, actor_monthly_usd: 2,
+  organization_daily_requests: 100, actor_daily_requests: 20,
+  organization_concurrency: 2, actor_concurrency: 2 };
+type Usage = { actor_id: string; created_at: string; expires_at: string; state: string; reserved_usd: number; actual_usd: number };
+function admin(result: { data: typeof policy | null; error?: { code: string } | null }, usage: Usage[] = []) {
+  const fake = { from: (table: string) => {
+    if (table === "ai_budget_policy") return { select: () => ({ eq: () => ({ maybeSingle: async () => result }) }) };
+    return { select: () => ({ gte: () => ({ limit: async () => ({ data: usage, count: usage.length, error: null }) }) }) };
+  } };
+  return fake as unknown as Parameters<typeof voiceAiReadiness>[0];
+}
+
+test("voice preflight fails closed on configuration and budget policy", async () => {
+  const saved = Object.fromEntries(["AI_SPENDING_ENABLED", "AI_SPENDING_KILL_SWITCH", "GROQ_API_KEY", "SARVAM_API_KEY"]
+    .map(name => [name, process.env[name]]));
+  try {
+    process.env.AI_SPENDING_ENABLED = "false";
+    assert.equal((await voiceAiReadiness(admin({ data: policy }), "actor" )).code, "ai_spending_disabled");
+    process.env.AI_SPENDING_ENABLED = "true";
+    process.env.AI_SPENDING_KILL_SWITCH = "false";
+    delete process.env.GROQ_API_KEY;
+    assert.equal((await voiceAiReadiness(admin({ data: policy }), "actor")).code, "voice_provider_unconfigured");
+    process.env.GROQ_API_KEY = "fixture";
+    process.env.SARVAM_API_KEY = "fixture";
+    assert.equal((await voiceAiReadiness(admin({ data: null, error: { code: "PGRST116" } }), "actor")).code, "ai_budget_unavailable");
+    assert.equal((await voiceAiReadiness(admin({ data: { ...policy, enabled: false } }), "actor")).code, "ai_budget_disabled");
+    assert.equal((await voiceAiReadiness(admin({ data: { ...policy, actor_monthly_usd: 0 } }), "actor")).code, "ai_budget_zero_limit");
+    assert.equal((await voiceAiReadiness(admin({ data: { ...policy, actor_concurrency: 1 } }), "actor")).code, "ai_budget_stream_concurrency");
+    assert.equal((await voiceAiReadiness(admin({ data: policy }), "actor")).ready, true);
+    const active = { actor_id: "actor", created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60_000).toISOString(),
+      state: "active", reserved_usd: 0.1, actual_usd: 0 };
+    assert.equal((await voiceAiReadiness(admin({ data: policy }, [active]), "actor")).code, "ai_budget_concurrency");
+    assert.equal((await voiceAiReadiness(admin({ data: policy }, [{ ...active, state: "settled", actual_usd: 1.9 }]), "actor")).code, "ai_budget_exhausted");
+  } finally {
+    for (const [name, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+  }
+});
+
+test("diagnostics include only safe stage, provider, and code", () => {
+  assert.deepEqual(voiceFailure(new ProviderError("sarvam", "ai_spending_disabled", "fixture"), "greeting_tts"),
+    { stage: "budget", provider: "sarvam", code: "ai_spending_disabled" });
+  assert.deepEqual(voiceFailure(new ProviderError("groq", "llm_timeout", "fixture"), "llm_tts"),
+    { stage: "llm", provider: "groq", code: "llm_timeout" });
+  assert.deepEqual(voiceFailure(new ProviderError("groq", "secret@example.com", "fixture"), "stt"),
+    { stage: "stt", provider: "groq", code: "provider_failure" });
+});

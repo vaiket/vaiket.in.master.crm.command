@@ -11,6 +11,7 @@ const user = process.env.PG_TEST_USER || "postgres";
 const database = `crm_smoke_${randomUUID().replaceAll("-", "").slice(0, 12)}`;
 const full = process.argv[2] === "full";
 const reconcile = process.argv[2] === "reconcile";
+const cdrAfter004 = process.argv[2] === "cdr-after-004";
 if (!["127.0.0.1", "localhost", "::1"].includes(host)) throw new Error("Database smoke tests require a loopback PostgreSQL host.");
 if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error("Invalid local PostgreSQL port.");
 if (!/^[a-zA-Z_][a-zA-Z0-9_]*$/.test(user)) throw new Error("Invalid local PostgreSQL user.");
@@ -37,6 +38,10 @@ const files = readdirSync(join(workspace, "supabase", "migrations"))
   .filter(name => name.endsWith(".sql")).sort()
   .map(name => join("supabase", "migrations", name));
 const sqlFile = file => run("psql", ["-X", "-v", "ON_ERROR_STOP=1", ...connection, "-d", database, "-f", file]);
+const eligibilityFingerprint = () => run("psql", ["-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", ...connection, "-d", database, "-c", `
+  select coalesce((select md5(prosrc) from pg_proc where oid='public.crm_call_eligibility(text,timestamptz)'::regprocedure),'missing') || '|' ||
+    coalesce((select md5(prosrc) from pg_proc where oid='public.crm_manual_call_eligibility(text,timestamptz)'::regprocedure),'missing') || '|' ||
+    coalesce((select md5(prosrc) from pg_proc where oid='public.crm_admit_vobiz_call(uuid,uuid,text,uuid)'::regprocedure),'missing')`]);
 
 let created = false;
 try {
@@ -44,7 +49,23 @@ try {
   created = true;
   await sqlFile(join("tests", "sql", "bootstrap.sql"));
   for (const file of files) {
+    if (cdrAfter004 && file.endsWith("202612280003_vobiz_cdr_reconciliation.sql")) continue;
     if (!reconcile || !file.split(/[\\/]/).at(-1).startsWith("20261227") && !file.split(/[\\/]/).at(-1).startsWith("20261228")) await sqlFile(file);
+  }
+  if (cdrAfter004) {
+    const before = (await eligibilityFingerprint()).trim();
+    if (before.includes("missing")) throw new Error("Manual eligibility baseline is incomplete.");
+    await sqlFile("supabase/migrations/202612280003_vobiz_cdr_reconciliation.sql");
+    const after = (await eligibilityFingerprint()).trim();
+    if (before !== after) throw new Error("CDR migration changed the existing manual test-number eligibility or admission functions.");
+    await sqlFile(join("tests", "sql", "vobiz_cdr_reconciliation.sql"));
+    await run("psql", ["-X", "-v", "ON_ERROR_STOP=1", ...connection, "-d", database, "-c",
+      "begin; drop function public.crm_finalize_vobiz_cdr(text,timestamptz,integer,integer,text) restrict; commit;"]);
+    if ((await eligibilityFingerprint()).trim() !== before) throw new Error("CDR rollback changed manual eligibility or admission functions.");
+    const rollbackState = (await run("psql", ["-X", "-A", "-t", "-v", "ON_ERROR_STOP=1", ...connection, "-d", database,
+      "-c", "select to_regprocedure('public.crm_finalize_vobiz_cdr(text,timestamptz,integer,integer,text)') is null, count(*) from public.call_events where event_type='vobiz.cdr_recovered'"])).trim();
+    if (rollbackState !== "t|2") throw new Error(`CDR rollback changed confirmed call history or left its function installed: ${rollbackState}`);
+    console.log("PASS migration 003 after live-order 004, unchanged eligibility/admission functions, CDR terminal regression, and function-only rollback preserving two recovery events");
   }
   if (reconcile) {
     await sqlFile("supabase/sql-editor/20261228_voice_release.sql");
@@ -52,8 +73,12 @@ try {
     console.log("PASS baseline reconciliation and repeat application");
   }
   console.log(`PASS ${files.length} migrations on disposable ${database}`);
-  if (full) {
+  if (cdrAfter004) {
+    // This mode exercises only the production migration order and CDR fixture.
+  } else if (full) {
+    await sqlFile(join("tests", "sql", "manual_test_number_exception.sql"));
     await sqlFile(join("tests", "sql", "milestone01_security_calls.sql"));
+    await sqlFile(join("tests", "sql", "vobiz_cdr_reconciliation.sql"));
     await sqlFile(join("tests", "sql", "milestone01_import_knowledge.sql"));
     await sqlFile(join("tests", "sql", "milestone01_access_queue.sql"));
     const localEnv = { CRM_TEST_DB_URL: `postgresql://${user}@${host}:${port}/${database}`, PSQL_BIN: binary("psql") };

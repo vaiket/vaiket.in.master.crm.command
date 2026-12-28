@@ -114,7 +114,8 @@ async function persistVoiceTurn(job: VoiceTurnJob) {
     }, { onConflict: "id" });
     if (cost.error) throw new Error("Voice cost persistence failed.");
   }
-  const conversation = await admin.from("conversations").update({ last_message_at: new Date().toISOString(), status: "open" }).eq("id", job.conversationId);
+  // A delayed spool retry must never reopen a call already closed by a hangup or CDR.
+  const conversation = await admin.from("conversations").update({ last_message_at: new Date().toISOString() }).eq("id", job.conversationId);
   if (conversation.error) throw new Error("Voice conversation persistence failed.");
 }
 

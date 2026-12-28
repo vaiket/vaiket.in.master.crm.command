@@ -2,18 +2,20 @@
 
 Prepared 2026-12-27. Repository and provider-documentation review only. No DNS, TLS, VPS, Vobiz, Cloudflare or other network probe was run. No tunnel configuration was changed.
 
+**Port update for release use:** The current named-tunnel template routes CRM to `127.0.0.1:5000`; the independent SaaS retains port 3000. The original Milestone 05 network observations remain historical.
+
 ## Current and proposed routes
 
 The older Windows workflow in [`start-live-calling.ps1:108-134`](../scripts/start-live-calling.ps1#L108) selects a configured named Cloudflare Tunnel or creates a temporary Quick Tunnel to `127.0.0.1:8787`. Quick mode parses a `trycloudflare.com` hostname from the cloudflared log and rewrites three callback URLs in `.env.local`. The script later enables **manual dialing** after its checks ([`start-live-calling.ps1:138-151`](../scripts/start-live-calling.ps1#L138)); it is not a suitable disabled-dialing production entry point. Its [voice-only Windows example](../infra/cloudflared/config.voice.vaiket.in.example.yml#L1) is distinct from the proposed VPS layout.
 
-The proposed [`vaiket-named-tunnel.example.yml:1-10`](../infra/cloudflared/vaiket-named-tunnel.example.yml#L1) has two hostname rules: `command.vaiket.in` → CRM on `127.0.0.1:3000`, and `voice.vaiket.in` → voice edge on `127.0.0.1:8787`; unmatched traffic receives 404. The [`vaiket-tunnel.service:1-23`](../infra/systemd/vaiket-tunnel.service#L1) template runs `cloudflared` under a dedicated account with restart-on-failure. [`vaiket-crm.service:10-15`](../infra/systemd/vaiket-crm.service#L10) binds the CRM to loopback, while the edge binds loopback in [`server.ts:674`](../backend/vobiz-edge/server.ts#L674). These are **prepared files**, not proof that the VPS uses them. Milestone 04's [GO/NO-GO report](./production-go-no-go-m04.md) still records unverified live tunnel/VPS behavior.
+The current [`vaiket-named-tunnel.example.yml:1-10`](../infra/cloudflared/vaiket-named-tunnel.example.yml#L1) has two hostname rules: `command.vaiket.in` → CRM on `127.0.0.1:5000`, and `voice.vaiket.in` → voice edge on `127.0.0.1:8787`; unmatched traffic receives 404. The [`vaiket-tunnel.service:1-23`](../infra/systemd/vaiket-tunnel.service#L1) template runs `cloudflared` under a dedicated account with restart-on-failure. [`vaiket-crm.service:10-15`](../infra/systemd/vaiket-crm.service#L10) binds the CRM to loopback, while the edge binds loopback in [`server.ts:674`](../backend/vobiz-edge/server.ts#L674). Repository templates alone do not prove the VPS uses them. Milestone 04's [GO/NO-GO report](./production-go-no-go-m04.md) records its then-unverified tunnel/VPS behavior.
 
 ```mermaid
 flowchart LR
   User[Staff browser] -->|HTTPS command.vaiket.in| CF[Cloudflare edge]
   V[Vobiz] -->|HTTPS answer/events; WSS /ws| CF
   CF -->|persistent outbound tunnel| T[cloudflared on VPS]
-  T -->|loopback :3000| CRM[Next.js CRM]
+  T -->|loopback :5000| CRM[Next.js CRM]
   T -->|loopback :8787| E[Voice edge]
   E -->|loopback HTTP with edge secret| CRM
   CRM -->|HTTPS| G[Groq]

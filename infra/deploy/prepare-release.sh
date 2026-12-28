@@ -11,6 +11,16 @@ release="/opt/vaiket/releases/$version"
 : "${NEXT_PUBLIC_SUPABASE_URL:?Build-time public Supabase URL is required}"
 : "${NEXT_PUBLIC_SUPABASE_PUBLISHABLE_KEY:?Build-time public Supabase key is required}"
 [[ $NEXT_PUBLIC_SUPABASE_URL == https://* ]] || { echo 'Supabase URL must use HTTPS.' >&2; exit 2; }
+entries=$(tar -tzf "$archive") || { echo 'Source archive is invalid.' >&2; exit 2; }
+while IFS= read -r entry; do
+  case $entry in
+    /*|..|../*|*/..|*/../*) echo 'Source archive contains a path outside the release.' >&2; exit 2 ;;
+  esac
+  case ${entry##*/} in
+    .env|.env.local|.env.production|.env.production.local)
+      echo 'Source archive contains a local environment file.' >&2; exit 2 ;;
+  esac
+done <<< "$entries"
 mkdir -p "$release"
 tar -xzf "$archive" -C "$release"
 cd "$release"

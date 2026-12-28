@@ -12,6 +12,9 @@ const mediaSecret = "local-simulation-media-secret";
 const edgeSecret = "local-simulation-edge-secret";
 const fixtureIn = await readFile("test-audio/female-hinglish-16khz.wav");
 const fixtureHindi = await readFile("test-audio/male-hindi-16khz.wav");
+const fixtureEnglish = await readFile("test-audio/male-english-16khz.wav");
+const fixtureEnglishSlow = await readFile("test-audio/male-english-slow-incomplete-16khz.wav");
+const fixtureEnglishFast = await readFile("test-audio/male-english-fast-16khz.wav");
 const fixtureOut = await readFile("test-audio/sarvam-stream-8khz.wav");
 const turnCalls = [];
 const mediaEvents = [];
@@ -78,6 +81,15 @@ for (let i = 0; i + 3 < pcm.length; i += 4) muLaw.push(pcmToMuLaw(Math.round(pcm
 const hindiPcm = pcmFromWav(fixtureHindi, 16000);
 const hindiMuLaw = [];
 for (let i = 0; i + 3 < hindiPcm.length; i += 4) hindiMuLaw.push(pcmToMuLaw(hindiPcm.readInt16LE(i)));
+const englishPcm = pcmFromWav(fixtureEnglish, 16000);
+const englishMuLaw = [];
+for (let i = 0; i + 3 < englishPcm.length; i += 4) englishMuLaw.push(pcmToMuLaw(englishPcm.readInt16LE(i)));
+const englishSlowPcm = pcmFromWav(fixtureEnglishSlow, 16000);
+const englishSlowNoisyMuLaw = [];
+for (let i = 0; i + 3 < englishSlowPcm.length; i += 4) englishSlowNoisyMuLaw.push(pcmToMuLaw(Math.max(-32768, Math.min(32767, englishSlowPcm.readInt16LE(i) + ((i * 73) % 181) - 90))));
+const englishFastPcm = pcmFromWav(fixtureEnglishFast, 16000);
+const englishFastMuLaw = [];
+for (let i = 0; i + 3 < englishFastPcm.length; i += 4) englishFastMuLaw.push(pcmToMuLaw(englishFastPcm.readInt16LE(i)));
 const callId = "sim-call-12345678";
 const agentId = "sim-agent-12345678";
 const conversationId = "sim-conversation-12345678";
@@ -162,13 +174,51 @@ for (let i = 0; i < 35; i++) sendMedia(speechFrame);
 for (let i = 0; i < 45; i++) sendMedia(silence);
 for (let i = 0; i < 150 && observed.filter((message) => message.event === "playAudio").length <= thirdPlaybackFrames; i++) await new Promise((resolve) => setTimeout(resolve, 100));
 assert.ok(observed.filter((message) => message.event === "playAudio").length > thirdPlaybackFrames, "medium acknowledgement response was not played");
+const beforeEnglishTurns = turnCalls.filter((turn) => typeof turn.audio === "string").length;
+const beforeEnglishPlayback = observed.filter((message) => message.event === "playAudio").length;
+const englishPauseFrame = Math.floor((englishMuLaw.length / 2) / 160) * 160;
+let checkedEnglishPause = false;
+for (let i = 0; i < englishMuLaw.length; i += 160) {
+  sendMedia(Buffer.from(englishMuLaw.slice(i, i + 160)).toString("base64"));
+  if (i === englishPauseFrame) {
+    for (let pause = 0; pause < 22; pause++) sendMedia(silence);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(turnCalls.filter((turn) => typeof turn.audio === "string").length, beforeEnglishTurns, "English natural pause prematurely dispatched a caller turn");
+    checkedEnglishPause = true;
+  }
+  await new Promise((resolve) => setTimeout(resolve, 1));
+}
+assert.ok(checkedEnglishPause, "English pause fixture was not exercised");
+for (let i = 0; i < 45; i++) sendMedia(silence);
+for (let i = 0; i < 150 && (turnCalls.filter((turn) => typeof turn.audio === "string").length <= beforeEnglishTurns || observed.filter((message) => message.event === "playAudio").length <= beforeEnglishPlayback); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+assert.ok(turnCalls.filter((turn) => typeof turn.audio === "string").length > beforeEnglishTurns, "English caller turn was not dispatched");
+let englishPlaybackFrames = observed.filter((message) => message.event === "playAudio").length;
+assert.ok(englishPlaybackFrames > beforeEnglishPlayback, "English caller response was not played");
+for (const [label, frames] of [["slow incomplete English with low background noise", englishSlowNoisyMuLaw], ["fast English", englishFastMuLaw]]) {
+  const turnsBefore = turnCalls.filter((turn) => typeof turn.audio === "string").length;
+  const playbackBefore = observed.filter((message) => message.event === "playAudio").length;
+  for (let i = 0; i < frames.length; i += 160) {
+    sendMedia(Buffer.from(frames.slice(i, i + 160)).toString("base64"));
+    if (label.startsWith("slow") && i === Math.floor((frames.length / 2) / 160) * 160) {
+      for (let pause = 0; pause < 22; pause++) sendMedia(silence);
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assert.equal(turnCalls.filter((turn) => typeof turn.audio === "string").length, turnsBefore, "slow incomplete English was cut off at its natural pause");
+    }
+    await new Promise((resolve) => setTimeout(resolve, 1));
+  }
+  for (let i = 0; i < 45; i++) sendMedia(silence);
+  for (let i = 0; i < 150 && (turnCalls.filter((turn) => typeof turn.audio === "string").length <= turnsBefore || observed.filter((message) => message.event === "playAudio").length <= playbackBefore); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+  assert.ok(turnCalls.filter((turn) => typeof turn.audio === "string").length > turnsBefore, `${label} turn was not dispatched`);
+  englishPlaybackFrames = observed.filter((message) => message.event === "playAudio").length;
+  assert.ok(englishPlaybackFrames > playbackBefore, `${label} response was not played`);
+}
 for (let i = 0; i < 8; i++) sendMedia(speechFrame);
 for (let i = 0; i < 20 && !observed.some((message) => message.event === "clearAudio"); i++) await new Promise((resolve) => setTimeout(resolve, 20));
 assert.ok(observed.some((message) => message.event === "clearAudio"), "barge-in did not clear queued playback");
 const firstInterruptClearCount = observed.filter((message) => message.event === "clearAudio").length;
 for (let i = 0; i < 45; i++) sendMedia(silence);
-for (let i = 0; i < 150 && observed.filter((message) => message.event === "playAudio").length <= thirdPlaybackFrames; i++) await new Promise((resolve) => setTimeout(resolve, 100));
-assert.ok(observed.filter((message) => message.event === "playAudio").length > thirdPlaybackFrames, "response after first interruption was not played");
+for (let i = 0; i < 150 && observed.filter((message) => message.event === "playAudio").length <= englishPlaybackFrames; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+assert.ok(observed.filter((message) => message.event === "playAudio").length > englishPlaybackFrames, "response after first interruption was not played");
 for (let i = 0; i < 8; i++) sendMedia(speechFrame);
 for (let i = 0; i < 20 && observed.filter((message) => message.event === "clearAudio").length <= firstInterruptClearCount; i++) await new Promise((resolve) => setTimeout(resolve, 20));
 assert.ok(observed.filter((message) => message.event === "clearAudio").length > firstInterruptClearCount, "repeated interruption did not clear the new playback");
@@ -206,4 +256,4 @@ for (let offset = 0; offset + 4 <= audioData.length; offset += 4) {
 }
 assert.ok(inboundPeak > 0, "recorded customer channel is silent");
 assert.ok(outboundPeak > 0, "recorded agent channel is silent");
-console.log(JSON.stringify({ result: "passed", syntheticSpeechFixtures: ["Hinglish female", "Hindi male", "short and medium acknowledgements from the Hinglish fixture"], endpointThresholdsMs: endpointThresholds, inboundFrames: finalDiagnostics.inboundFrames, speechFrames: finalDiagnostics.speechFrames, speechDuringPlaybackFrames: finalDiagnostics.speechDuringPlaybackFrames, speechDuringProcessingFrames: finalDiagnostics.speechDuringProcessingFrames, speechOnsets: finalDiagnostics.speechOnsets, dispatchedTurns: finalDiagnostics.dispatchedTurns, ignoredTrackFrames: finalDiagnostics.ignoredTrackFrames, rmsPeak: finalDiagnostics.maxRms, vadThreshold: finalDiagnostics.lastThresholdRms, playAudioChunks: finalDiagnostics.playAudioChunks, clearAudioCount: finalDiagnostics.clearAudioCount, sequenceGaps: finalDiagnostics.sequenceGaps, chunkGaps: finalDiagnostics.chunkGaps, recordingBytes: recording.length, recordingSampleRate: recording.readUInt32LE(24), recordingChannels: recording.readUInt16LE(22), inboundPeak, outboundPeak }));
+console.log(JSON.stringify({ result: "passed", syntheticSpeechFixtures: ["Hinglish female", "Hindi male", "English male local TTS", "English slow incomplete with low synthetic noise", "English fast", "short and medium acknowledgements from the Hinglish fixture"], englishPauseMs: 440, endpointThresholdsMs: endpointThresholds, inboundFrames: finalDiagnostics.inboundFrames, speechFrames: finalDiagnostics.speechFrames, speechDuringPlaybackFrames: finalDiagnostics.speechDuringPlaybackFrames, speechDuringProcessingFrames: finalDiagnostics.speechDuringProcessingFrames, speechOnsets: finalDiagnostics.speechOnsets, dispatchedTurns: finalDiagnostics.dispatchedTurns, ignoredTrackFrames: finalDiagnostics.ignoredTrackFrames, rmsPeak: finalDiagnostics.maxRms, vadThreshold: finalDiagnostics.lastThresholdRms, playAudioChunks: finalDiagnostics.playAudioChunks, clearAudioCount: finalDiagnostics.clearAudioCount, sequenceGaps: finalDiagnostics.sequenceGaps, chunkGaps: finalDiagnostics.chunkGaps, recordingBytes: recording.length, recordingSampleRate: recording.readUInt32LE(24), recordingChannels: recording.readUInt16LE(22), inboundPeak, outboundPeak }));

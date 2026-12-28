@@ -3,7 +3,7 @@ import { readdir, statfs } from "node:fs/promises";
 import { createClient } from "@supabase/supabase-js";
 
 const checks = [
-  ["crm", "http://127.0.0.1:3000/api/health/ready"],
+  ["crm", "http://127.0.0.1:5000/api/health/ready"],
   ["voice", "http://127.0.0.1:8787/healthz"],
 ];
 if (process.env.MONITOR_PUBLIC_ENDPOINTS === "true") checks.push(

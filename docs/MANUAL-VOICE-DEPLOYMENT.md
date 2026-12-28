@@ -1,5 +1,7 @@
 # Manual Voice Engine release
 
+**Historical voice-only guide.** The frozen CRM and Voice release uses [the consolidated checklist](consolidated-release-checklist-20261228.md) and [manual procedure](manual-consolidated-release-20261228.md). Its NO-GO gates take precedence over the older sequence below.
+
 The existing Supabase project's release reconciliation and access correction
 have been applied and verified. Remaining blockers before public traffic or calls:
 disable Supabase public signup; review platform-owned future default grants;
@@ -35,6 +37,10 @@ reconciliation procedure for a separately reviewed target.
    isolated restore. SQL alone does not change the Auth signup setting.
 
 The approved live reconciliation and access correction completed on 2026-12-28.
+The later CDR recovery migration `202612280003_vobiz_cdr_reconciliation.sql`
+is local release work and is not included in that completed reconciliation.
+Review it against the current live schema and the isolated restore before any
+separately approved application.
 All 65 pre-existing Auth/CRM tables retained identical row counts and content
 fingerprints. The new forward correction also removes PostgreSQL MAINTAIN
 privileges and closes remaining cross-agent activity/review access. Do not
@@ -75,7 +81,8 @@ scp voice-release.tar.gz OPERATOR@VPS:/tmp/voice-release.tar.gz
 ## 3. VPS setup (Ubuntu 24.04, x86_64)
 
 Run these commands yourself. Restrict SSH to your operator keys/IPs and keep
-3000/8787 closed publicly. Cloudflare needs outbound TCP 7844 for this HTTP/2
+CRM port 5000 and Voice Engine port 8787 closed publicly. The independent SaaS
+on port 3000 remains untouched. Cloudflare needs outbound TCP 7844 for this HTTP/2
 configuration, plus DNS and HTTPS for providers. Do not enable a firewall until
 your actual SSH port has been allowed.
 
@@ -115,6 +122,7 @@ must match the build. Set an active agent's UUID as `VOBIZ_DEFAULT_AGENT_ID` in
 crm.env only if inbound calls are intended. Retain all disabled flags initially.
 
 Build with ONLY public settings, never source crm.env into the build shell:
+`npm run build` refuses `.env.local` and other local Next environment files.
 
 ```bash
 export NEXT_PUBLIC_SUPABASE_URL='https://PROJECT.supabase.co'
@@ -125,15 +133,16 @@ sudo cp infra/systemd/vaiket-{crm,voice,turn-spool}.service /etc/systemd/system/
 sudo cp infra/systemd/vaiket-turn-spool.timer /etc/systemd/system/
 sudo systemd-analyze verify /etc/systemd/system/vaiket-{crm,voice,turn-spool}.service /etc/systemd/system/vaiket-turn-spool.timer
 sudo systemctl daemon-reload
+readlink -f /opt/vaiket/current # must identify the prior healthy CRM/Voice release
 sudo bash infra/deploy/activate-release.sh "$RELEASE"
 sudo systemctl enable vaiket-crm vaiket-voice
 sudo systemctl enable --now vaiket-turn-spool.timer
-curl --fail http://127.0.0.1:3000/api/health/ready
+curl --fail http://127.0.0.1:5000/api/health/ready
 curl --fail http://127.0.0.1:8787/healthz
 ```
 
 Startup commands are encoded in the units: CRM runs the production validator then
-`node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000`; CRM validation
+`node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 5000`; CRM validation
 uses `--disabled`; edge validates with
 `node scripts/check-production-env.mjs --edge --disabled`, then runs
 `node --import tsx backend/vobiz-edge/server.ts`. Use the pinned absolute Node
@@ -158,11 +167,12 @@ cloudflared tunnel create vaiket-voice
 TUNNEL_UUID='REPLACE_WITH_RETURNED_UUID'
 sudo install -d -m 0750 -o root -g vaiket-tunnel /etc/cloudflared
 sudo install -m 0640 -o root -g vaiket-tunnel "$HOME/.cloudflared/$TUNNEL_UUID.json" "/etc/cloudflared/$TUNNEL_UUID.json"
-sed "s/<TUNNEL_UUID>/$TUNNEL_UUID/g" infra/cloudflared/config.voice.vaiket.in.example.yml | sudo tee /etc/cloudflared/vaiket.yml >/dev/null
+sed "s/<TUNNEL_UUID>/$TUNNEL_UUID/g" infra/cloudflared/vaiket-named-tunnel.example.yml | sudo tee /etc/cloudflared/vaiket.yml >/dev/null
 sudo chown root:vaiket-tunnel /etc/cloudflared/vaiket.yml
 sudo chmod 0640 /etc/cloudflared/vaiket.yml
 sudo -u vaiket-tunnel cloudflared tunnel --config /etc/cloudflared/vaiket.yml ingress validate
 cloudflared tunnel route dns "$TUNNEL_UUID" voice.vaiket.in
+cloudflared tunnel route dns "$TUNNEL_UUID" command.vaiket.in
 sudo cp infra/systemd/vaiket-tunnel.service /etc/systemd/system/
 sudo systemd-analyze verify /etc/systemd/system/vaiket-tunnel.service
 sudo systemctl daemon-reload
@@ -173,9 +183,10 @@ curl -i https://voice.vaiket.in/api/telephony/vobiz/answer # expect 401/403
 sudo journalctl -u vaiket-crm -u vaiket-voice -u vaiket-tunnel -n 50 --no-pager
 ```
 
-The DNS route command above changes DNS when YOU run it. Template routes only
-voice.vaiket.in → 127.0.0.1:8787, default 404. CRM access remains your existing
-private/reviewed route. Enable WebSockets; bypass caching and interactive Access
+The DNS route commands above change DNS when YOU run them. The named template
+routes `command.vaiket.in` → `127.0.0.1:5000` and `voice.vaiket.in` →
+`127.0.0.1:8787`, with default 404. It does not route the independent SaaS.
+Enable WebSockets; bypass caching and interactive Access
 or bot challenges for voice callbacks and `/ws`. Keep signature checks enabled.
 Do not use debug logging, which can expose signed URLs.
 See [Cloudflare configuration](https://developers.cloudflare.com/tunnel/features/locally-managed-tunnels/configuration-file/)

@@ -70,7 +70,7 @@ export async function loadCustomer(client: Client, leadId: string): Promise<Cust
     lead.business_id ? client.from("business_phone_numbers").select("*").eq("business_id", lead.business_id).limit(50) : Promise.resolve({ data: [], error: null }),
     lead.business_id ? client.from("customer_contacts").select("*").eq("business_id", lead.business_id).is("archived_at", null).limit(50) : Promise.resolve({ data: [], error: null }),
     lead.business_id ? client.from("identity_merge_candidates").select("*").eq("target_business_id", lead.business_id).eq("status", "pending").limit(20) : Promise.resolve({ data: [], error: null }),
-    lead.phone ? client.rpc("crm_call_eligibility", { p_phone: lead.phone }) : Promise.resolve({ data: null, error: null }),
+    lead.phone ? client.rpc("crm_manual_call_eligibility", { p_phone: lead.phone }) : Promise.resolve({ data: null, error: null }),
   ]);
 
   const calls = checked(callsResult, "Calls") as Row<"call_history">[];

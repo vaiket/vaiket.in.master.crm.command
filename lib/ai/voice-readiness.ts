@@ -1,0 +1,54 @@
+import type { createAdminClient } from "../supabase/admin";
+import { sarvamCostUsd } from "./budget";
+
+type Admin = NonNullable<ReturnType<typeof createAdminClient>>;
+export type VoiceAiReadiness = { ready: boolean; code: string; reason: string };
+
+/** Read only admission preflight. The budget reservation RPC remains authoritative per turn. */
+export async function voiceAiReadiness(admin: Admin, actorId: string): Promise<VoiceAiReadiness> {
+  if (process.env.AI_SPENDING_ENABLED !== "true" || process.env.AI_SPENDING_KILL_SWITCH === "true")
+    return { ready: false, code: "ai_spending_disabled", reason: "AI spending is disabled by server policy." };
+  if (!process.env.GROQ_API_KEY?.trim() || !process.env.SARVAM_API_KEY?.trim())
+    return { ready: false, code: "voice_provider_unconfigured", reason: "Groq or Sarvam is not configured." };
+  const { data, error } = await admin.from("ai_budget_policy")
+    .select("enabled,organization_monthly_usd,actor_monthly_usd,organization_daily_requests,actor_daily_requests,organization_concurrency,actor_concurrency")
+    .eq("id", true).maybeSingle();
+  if (error || !data) return { ready: false, code: "ai_budget_unavailable", reason: "AI budget policy could not be verified." };
+  if (!data.enabled) return { ready: false, code: "ai_budget_disabled", reason: "AI budget policy is disabled." };
+  if (Number(data.organization_monthly_usd) <= 0 || Number(data.actor_monthly_usd) <= 0
+    || data.organization_daily_requests <= 0 || data.actor_daily_requests <= 0)
+    return { ready: false, code: "ai_budget_zero_limit", reason: "AI budget policy has a zero spending or request limit." };
+  // Each streamed reply holds Sarvam TTS and Groq LLM reservations at the same time.
+  if (data.organization_concurrency < 2 || data.actor_concurrency < 2)
+    return { ready: false, code: "ai_budget_stream_concurrency", reason: "AI budget policy must allow two simultaneous provider reservations for one streamed call." };
+  const now = new Date();
+  const monthStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), 1)).toISOString();
+  const dayStart = new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth(), now.getUTCDate())).toISOString();
+  const reservations = await admin.from("ai_budget_reservations")
+    .select("actor_id,created_at,expires_at,state,reserved_usd,actual_usd", { count: "exact" })
+    .gte("created_at", monthStart).limit(1001);
+  if (reservations.error || !reservations.data || reservations.count === null || reservations.count > 1000)
+    return { ready: false, code: "ai_budget_unavailable", reason: "Current AI budget usage could not be verified." };
+  let orgSpend = 0; let actorSpend = 0; let orgDaily = 0; let actorDaily = 0; let orgActive = 0; let actorActive = 0;
+  for (const row of reservations.data) {
+    const isActor = row.actor_id === actorId;
+    const spend = Number(row.state === "active" ? row.reserved_usd : row.actual_usd);
+    if (!Number.isFinite(spend) || spend < 0) return { ready: false, code: "ai_budget_unavailable", reason: "Current AI budget usage could not be verified." };
+    orgSpend += spend;
+    if (isActor) actorSpend += spend;
+    if (row.created_at >= dayStart) { orgDaily++; if (isActor) actorDaily++; }
+    if (row.state === "active" && row.expires_at > now.toISOString()) { orgActive++; if (isActor) actorActive++; }
+  }
+  const model = process.env.SARVAM_TTS_MODEL === "bulbul:v3" ? "bulbul:v3" : "bulbul:v4-flash";
+  const estimate = Number(process.env.AI_STT_RESERVE_USD ?? 0.5)
+    + Number(process.env.AI_GROQ_LLM_RESERVE_USD ?? 0.1) * Math.max(1, Math.min(2, Number(process.env.VOBIZ_AI_RETRY_ATTEMPTS ?? 1)))
+    + 2 * sarvamCostUsd(2500, model) * 1.5;
+  if (!Number.isFinite(estimate) || estimate <= 0 || orgSpend + estimate > Number(data.organization_monthly_usd)
+    || actorSpend + estimate > Number(data.actor_monthly_usd))
+    return { ready: false, code: "ai_budget_exhausted", reason: "AI spending budget is insufficient for a voice call." };
+  if (orgDaily + 4 > data.organization_daily_requests || actorDaily + 4 > data.actor_daily_requests)
+    return { ready: false, code: "ai_budget_request_limit", reason: "AI daily request budget is insufficient for a voice call." };
+  if (orgActive + 2 > data.organization_concurrency || actorActive + 2 > data.actor_concurrency)
+    return { ready: false, code: "ai_budget_concurrency", reason: "AI provider reservation capacity is unavailable." };
+  return { ready: true, code: "ready", reason: "AI providers and budget policy are configured." };
+}

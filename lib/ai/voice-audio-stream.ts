@@ -17,6 +17,7 @@ export async function createVoiceAudioStream<T>(options: {
   onLlmPartial?: (text: string) => Promise<void>;
   signal?: AbortSignal;
   onTrace?: (stage: "first_tts_phrase" | "first_audio", elapsedMs: number) => void;
+  onFailure?: (error: unknown, stage: "llm" | "tts" | "stream") => void;
 }) {
   const started = performance.now();
   const aborter = new AbortController();
@@ -101,8 +102,9 @@ export async function createVoiceAudioStream<T>(options: {
   }, new ByteLengthQueuingStrategy({ highWaterMark: 0 }));
 
   queueMetrics.activeStreams++;
-  const fail = (error: unknown) => {
+  const fail = (error: unknown, stage: "llm" | "tts" | "stream" = "stream") => {
     if (streamClosed) return;
+    if (firstAudioSeen) options.onFailure?.(error, stage);
     const failure = error instanceof Error ? error : new Error("Voice stream failed.");
     streamClosed = true;
     sourceFinished = true;
@@ -198,7 +200,7 @@ export async function createVoiceAudioStream<T>(options: {
       return answer;
     }).catch(async error => {
       if (generatedText.trim()) await options.onLlmPartial?.(generatedText.trim()).catch(() => undefined);
-      fail(error);
+      fail(error, "llm");
       throw error;
     });
     void llmTask.catch(() => undefined);
@@ -213,9 +215,9 @@ export async function createVoiceAudioStream<T>(options: {
     session = await options.openTts(pushAudio, aborter.signal);
     if (aborter.signal.aborted) throw new Error("Voice stream was cancelled.");
     worker = runWorker();
-    void worker.catch(fail);
+    void worker.catch(error => fail(error, "tts"));
   } catch (error) {
-    fail(error);
+    fail(error, "tts");
     closeSession();
     options.signal?.removeEventListener("abort", abortFromCaller);
     throw error;

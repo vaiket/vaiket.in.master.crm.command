@@ -1,6 +1,7 @@
 import { NextResponse } from "next/server";
 import { isAuthError, requireStaff } from "../../../../../lib/server/auth";
 import { createAdminClient } from "../../../../../lib/supabase/admin";
+import { voiceAiReadiness } from "../../../../../lib/ai/voice-readiness";
 import { probeVobizAnswerEndpoint, vobizCredentials, vobizRequest } from "../../../../../lib/telephony/vobiz";
 
 export const dynamic = "force-dynamic";
@@ -47,7 +48,7 @@ export async function GET() {
   const statusConfigured = Boolean(process.env.VOBIZ_STATUS_CALLBACK_URL?.trim());
   const mediaConfigured = Boolean(process.env.VOBIZ_MEDIA_WS_URL?.trim());
   const dialingEnabled = process.env.TELEPHONY_DIALING_ENABLED === "true";
-  const [webhook, activeCalls] = await Promise.all([publicWebhook, activeCallQuery]);
+  const [webhook, activeCalls, ai] = await Promise.all([publicWebhook, activeCallQuery, voiceAiReadiness(admin, staff.userId)]);
   // A failed count must remain unknown; treating it as zero would show a false free call slot.
   const activeCallCount = activeCalls.error ? null : activeCalls.count;
   const inboundEligible = callerIdAssigned && numbers.some((number) => {
@@ -66,6 +67,7 @@ export async function GET() {
     activeCalls.error && "CRM could not verify whether a call is already active.",
     activeCallCount !== null && activeCallCount > 0 && "An active or unconfirmed call attempt must be resolved before starting another.",
     !dialingEnabled && "Manual calls are disabled by TELEPHONY_DIALING_ENABLED.",
+    !ai.ready && ai.reason,
   ].filter(Boolean);
-  return NextResponse.json({ provider: "vobiz", configured, accountReachable, balance, numberCount: numbers.length, callerIdAssigned, outboundEligible, callerId, inboundEligible, outboundConfigured, statusConfigured, mediaConfigured, publicWebhookReady: webhook.ready, activeCallCount, dialingEnabled, canStartCall: configured && accountReachable && outboundEligible && outboundConfigured && statusConfigured && mediaConfigured && webhook.ready && activeCallCount === 0 && dialingEnabled, accountError, reasons, message: reasons.length ? reasons.join(" ") : "Ready for a manual call." });
+  return NextResponse.json({ provider: "vobiz", configured, accountReachable, balance, numberCount: numbers.length, callerIdAssigned, outboundEligible, callerId, inboundEligible, outboundConfigured, statusConfigured, mediaConfigured, publicWebhookReady: webhook.ready, activeCallCount, dialingEnabled, aiReady: ai.ready, aiReadinessCode: ai.code, canStartCall: configured && accountReachable && outboundEligible && outboundConfigured && statusConfigured && mediaConfigured && webhook.ready && activeCallCount === 0 && dialingEnabled && ai.ready, accountError, reasons, message: reasons.length ? reasons.join(" ") : "Ready for a manual call." });
 }

@@ -24,7 +24,7 @@ if (process.env.NODE_ENV === "production") {
 }
 
 const port = Number(process.env.VOBIZ_EDGE_PORT ?? 8787);
-const crmOrigin = process.env.VOBIZ_CRM_INTERNAL_ORIGIN ?? "http://127.0.0.1:3000";
+const crmOrigin = process.env.VOBIZ_CRM_INTERNAL_ORIGIN ?? (process.env.NODE_ENV === "production" ? "http://127.0.0.1:5000" : "http://127.0.0.1:3000");
 const sessionSecret = process.env.VOBIZ_MEDIA_SECRET ?? process.env.VOBIZ_AUTH_TOKEN ?? "";
 const edgeSecret = process.env.VOBIZ_EDGE_SECRET ?? "";
 const webhookSecret = process.env.VOBIZ_AUTH_TOKEN ?? "";
@@ -339,9 +339,9 @@ async function playMuLawStream(session: Session, body: ReadableStream<Uint8Array
   const reader = body.getReader();
   let pending = Buffer.alloc(0);
   let firstByte = true;
-  session.speaking = true;
   const sendFrame = async (frame: Buffer) => {
     if (generation !== session.generation || session.closed) return false;
+    session.speaking = true;
     if (!session.currentTrace.firstOutboundFrame) {
       session.currentTrace.firstOutboundFrame = voiceNowMs();
       observeSessionTrace(session);
@@ -387,8 +387,16 @@ function observeSessionTrace(session: Session) {
   for (const [name, value] of Object.entries(durations)) observeVoiceMetric(session.currentTurnId, name, value);
 }
 
-async function mediaTurnFailure(response: Response) {
-  return `AI media request failed with HTTP ${response.status}.`;
+type MediaFailure = { stage: string; provider: string; code: string };
+async function mediaTurnFailure(response: Response): Promise<MediaFailure> {
+  const fallback = { stage: "media", provider: "crm", code: `http_${response.status}` };
+  try {
+    const body = await response.json() as Partial<MediaFailure>;
+    const safe = (value: unknown) => typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,63}$/i.test(value);
+    return { stage: safe(body.stage) ? body.stage! : fallback.stage,
+      provider: safe(body.provider) ? body.provider! : fallback.provider,
+      code: safe(body.code) ? body.code! : fallback.code };
+  } catch { return fallback; }
 }
 
 async function processGreeting(session: Session) {
@@ -406,7 +414,7 @@ async function processGreeting(session: Session) {
       const detail = await mediaTurnFailure(response);
       session.diagnostics.lastTurnStatus = `greeting_http_${response.status}`;
       void mediaEvent(session, "media_diagnostics", { reason: "greeting_failed", status: response.status, detail });
-      throw new Error(`Greeting returned HTTP ${response.status}: ${detail}`);
+      throw new Error(`Greeting returned HTTP ${response.status}: ${detail.stage}/${detail.provider}/${detail.code}`);
     }
     if (response.headers.get("x-vobiz-audio-codec") === "mulaw" && response.body) {
       updateStageLatency(session, response);
@@ -422,7 +430,12 @@ async function processGreeting(session: Session) {
     session.diagnostics.successfulTurns++;
     session.diagnostics.lastTurnStatus = "greeting_complete";
     await playWav(session, getWav(Buffer.from(result.audio, "base64"), result.contentType ?? "audio/wav"), generation);
-  } catch (error) { failedGreetings++; console.error("Vobiz greeting failed:", error instanceof Error ? error.name : "unknown"); }
+  } catch (error) {
+    if (!session.closed && !(aborter.signal.aborted && generation !== session.generation)) {
+      failedGreetings++;
+      console.error(JSON.stringify({ level: "error", event: "vobiz_greeting_failed", name: error instanceof Error ? error.name : "unknown" }));
+    }
+  }
   finally {
     if (session.turnAborter === aborter) session.turnAborter = null;
     session.processing = false;
@@ -458,7 +471,7 @@ async function processTurn(session: Session) {
       if (response.status === 422) { session.diagnostics.noSpeechTurns++; session.diagnostics.lastTurnStatus = "stt_no_speech"; }
       else session.diagnostics.lastTurnStatus = `turn_http_${response.status}`;
       void mediaEvent(session, "media_diagnostics", { reason: session.diagnostics.lastTurnStatus, status: response.status, detail, dispatchedTurns: session.diagnostics.dispatchedTurns, noSpeechTurns: session.diagnostics.noSpeechTurns });
-      throw new Error(`AI turn returned HTTP ${response.status}: ${detail}`);
+      throw new Error(`AI turn returned HTTP ${response.status}: ${detail.stage}/${detail.provider}/${detail.code}`);
     }
     if (response.headers.get("x-vobiz-audio-codec") === "mulaw" && response.body) {
       session.allowInterruptions = response.headers.get("x-vobiz-allow-interruptions") !== "false";
@@ -475,8 +488,10 @@ async function processTurn(session: Session) {
     if (generation !== session.generation || session.closed) return;
     await playWav(session, getWav(Buffer.from(result.audio, "base64"), result.contentType ?? "audio/wav"), generation);
   } catch (error) {
-    failedMediaTurns++;
-    console.error("Vobiz AI turn failed:", error instanceof Error ? error.name : "unknown");
+    if (!session.closed && !(aborter.signal.aborted && generation !== session.generation)) {
+      failedMediaTurns++;
+      console.error(JSON.stringify({ level: "error", event: "vobiz_ai_turn_failed", name: error instanceof Error ? error.name : "unknown" }));
+    }
   } finally {
     if (session.turnAborter === aborter) session.turnAborter = null;
     session.processing = false;
@@ -536,7 +551,11 @@ async function deliverRecordings() {
           direction: recording.direction, channels: recording.channels, checksumSha256: recording.checksumSha256,
           audio: recording.audio.toString("base64") }), signal: AbortSignal.timeout(60000),
       });
-      if (!response.ok) return false;
+      if (!response.ok) {
+        const detail = await mediaTurnFailure(response);
+        console.error(JSON.stringify({ level: "warn", event: "vobiz_recording_delivery_pending", status: response.status, ...detail }));
+        return false;
+      }
       const result = await response.json().catch(() => null) as { stored?: boolean; checksumSha256?: string } | null;
       return result?.stored === true && result.checksumSha256 === recording.checksumSha256;
     });

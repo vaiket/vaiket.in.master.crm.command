@@ -599,6 +599,42 @@ export type Database = { public: { Tables: {
     session_type?: string;
     created_by?: string | null;
   }>;
+  crm_manual_test_call_exception: Table<{
+    phone: string;
+    lead_id: string;
+    enabled: boolean;
+    reason: string;
+    changed_by: string | null;
+    changed_at: string;
+  }, {
+    phone: string;
+    lead_id: string;
+    enabled: boolean;
+    reason: string;
+    changed_by?: string | null;
+    changed_at?: string;
+  }>;
+  crm_manual_test_call_exception_audit: Table<{
+    id: number;
+    phone: string;
+    lead_id: string;
+    previous_enabled: boolean | null;
+    enabled: boolean;
+    source: string;
+    reason: string;
+    changed_by: string | null;
+    changed_at: string;
+  }, {
+    id?: number;
+    phone: string;
+    lead_id: string;
+    previous_enabled?: boolean | null;
+    enabled: boolean;
+    source: string;
+    reason: string;
+    changed_by?: string | null;
+    changed_at?: string;
+  }>;
   customer_contacts: Table<{
     id: string;
     business_id: string;
@@ -1251,10 +1287,12 @@ export type Database = { public: { Tables: {
   crm_compensate_import: { Args: { p_import_id: string }; Returns: Json };
   crm_enqueue_eligible_leads: { Args: { p_campaign_id: string; p_lead_ids: string[] }; Returns: Json };
   crm_ensure_seller_success: { Args: { p_base_id: string }; Returns: Json };
+  crm_finalize_vobiz_cdr: { Args: { p_call_id: string; p_ended_at: string; p_duration: number; p_bill_duration: number; p_outcome: string }; Returns: Json };
   crm_finish_vobiz_start: { Args: { p_actor_id: string; p_request_id: string; p_state: string; p_provider_call_id?: string; p_payload?: Json }; Returns: Json };
   crm_get_or_create_inbound_conversation: { Args: { p_provider: string; p_call_id: string }; Returns: string };
   crm_import_business_dataset: { Args: { p_rows: Json; p_summary: Json; p_mapping: Json; p_file_name: string }; Returns: Json };
   crm_list_businesses: { Args: { p_query?: string; p_city?: string; p_category?: string; p_phone_filter?: string; p_page?: number; p_page_size?: number }; Returns: Json };
+  crm_manual_call_eligibility: { Args: { p_phone: string; p_at?: string }; Returns: Json };
   crm_provision_employee: { Args: { p_actor_id: string; p_employee_id: string; p_full_name: string; p_role: "admin" | "manager" | "agent" }; Returns: undefined };
   crm_reconcile_vobiz_state: { Args: {  }; Returns: Json };
   crm_record_knowledge_retrieval: { Args: { p_agent_id: string; p_query: string; p_language: string; p_provider: string; p_model: string; p_context_chars: number; p_sources: Json }; Returns: string };
@@ -1271,6 +1309,7 @@ export type Database = { public: { Tables: {
   crm_set_agent_knowledge: { Args: { p_agent_id: string; p_scopes: Json; p_instructions?: string; p_required?: boolean }; Returns: Json };
   crm_set_business_phone_consent: { Args: { p_phone_id: string; p_consented: boolean; p_do_not_contact: boolean; p_source: string }; Returns: undefined };
   crm_set_lead_consent: { Args: { p_lead_id: string; p_consented: boolean; p_do_not_contact: boolean; p_source: string }; Returns: undefined };
+  crm_set_manual_test_call_exception: { Args: { p_enabled: boolean; p_reason: string }; Returns: undefined };
   crm_settle_ai_budget: { Args: { p_id: string; p_actual_usd: number; p_succeeded: boolean }; Returns: undefined };
   crm_smart_list_counts: { Args: { p_inactive_days?: number }; Returns: Json };
   crypt: { Args: { arg0: string; arg1: string }; Returns: string };

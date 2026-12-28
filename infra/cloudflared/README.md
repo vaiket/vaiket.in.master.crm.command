@@ -44,3 +44,8 @@ Set VOBIZ_CRM_INTERNAL_ORIGIN to the local Next.js origin (normally
 http://127.0.0.1:3100). Cloudflare routes the single hostname to the edge
 service; the edge forwards only those webhook paths to the CRM internally.
 The sample does not overwrite any existing tunnel or credentials.
+
+For the production release, use `vaiket-named-tunnel.example.yml` instead:
+`command.vaiket.in` routes to CRM at `127.0.0.1:5000` and `voice.vaiket.in`
+routes to the Voice Engine at `127.0.0.1:8787`. Port 3000 belongs to the
+independent SaaS and is not part of this release.
