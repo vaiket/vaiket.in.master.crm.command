@@ -4,6 +4,12 @@ import { isAbsolute } from "node:path";
 const expectedNode = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).engines.node;
 const errors = [];
 const edge = process.argv.includes("--edge");
+if (process.argv.includes("--disabled")) {
+  for (const [name, value] of Object.entries({
+    TELEPHONY_DIALING_ENABLED: "false", DIALING_ENABLED: "false",
+    AI_SPENDING_ENABLED: "false", AI_SPENDING_KILL_SWITCH: "true",
+  })) if (process.env[name] !== value) errors.push(`${name} must be ${value} for this disabled release`);
+}
 for (const file of [".env", ".env.local", ".env.production", ".env.production.local"]) {
   if (existsSync(file)) errors.push(`${file} must not be present in a production release`);
 }

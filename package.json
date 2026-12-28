@@ -8,7 +8,7 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "node scripts/check-production-env.mjs && next start -H 127.0.0.1 -p 3000",
+    "start": "node scripts/check-production-env.mjs --disabled && next start -H 127.0.0.1 -p 3000",
     "lint": "eslint . --max-warnings=0",
     "vobiz:edge": "tsx backend/vobiz-edge/server.ts",
     "test:vobiz-media": "node scripts/test-vobiz-media.mjs",

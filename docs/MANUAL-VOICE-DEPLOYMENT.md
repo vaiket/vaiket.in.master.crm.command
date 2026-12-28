@@ -6,8 +6,8 @@ disable Supabase public signup; review platform-owned future default grants;
 revoke the historically exposed Tigris keys and install new scoped credentials;
 complete recording-object recovery verification and export an independently
 recoverable off-machine database backup. Auth/CRM recovery was tested locally.
-Keep calls and AI spending disabled until these checks and one manual acceptance
-test pass. External alert delivery and real provider/call behavior remain unverified.
+This release keeps calls and AI spending disabled. Production startup rejects
+enabled flags. External alert delivery and real provider/call behavior remain unverified.
 
 ## 1. Supabase, in execution order
 
@@ -66,6 +66,7 @@ psql -X -v ON_ERROR_STOP=1 -f supabase/sql-editor/20261228_verify_release.sql
 Run from the repository after the release commit:
 
 ```powershell
+git push --set-upstream origin HEAD:refs/heads/codex/milestone-02-completion
 git -c safe.directory=C:/Users/ASUS/Desktop/vaiket.in_internal_crm archive --format=tar.gz --output=voice-release.tar.gz HEAD
 Get-FileHash voice-release.tar.gz -Algorithm SHA256
 scp voice-release.tar.gz OPERATOR@VPS:/tmp/voice-release.tar.gz
@@ -132,8 +133,9 @@ curl --fail http://127.0.0.1:8787/healthz
 ```
 
 Startup commands are encoded in the units: CRM runs the production validator then
-`node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000`; edge validates
-with `node scripts/check-production-env.mjs --edge`, then runs
+`node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000`; CRM validation
+uses `--disabled`; edge validates with
+`node scripts/check-production-env.mjs --edge --disabled`, then runs
 `node --import tsx backend/vobiz-edge/server.ts`. Use the pinned absolute Node
 path in the units. Keep dev dependencies installed because edge uses `tsx`.
 
@@ -183,15 +185,14 @@ Set Vobiz answer/status callbacks to the exact URLs in common.env.example.
 Media uses `wss://voice.vaiket.in/ws`. Unsigned WSS must fail; successful upgrade
 requires an application-issued signed session and is checked during acceptance.
 
-## 5. Enable voice only after manual verification
+## 5. Disabled startup acceptance
 
-Set finite limits in `public.ai_budget_policy` (monthly USD, daily requests and
-concurrency for organization AND actor), then set `enabled=true`. Zero limits
-deny all spending. Set `AI_SPENDING_ENABLED=true`, `AI_SPENDING_KILL_SWITCH=false`
-and `TELEPHONY_DIALING_ENABLED=true` in crm.env, keeping legacy dialing false.
-Restart CRM. Place one consented manual test call; verify audio both ways,
-interruptions, one history record, callbacks, and recording integrity if consented.
-Disable again on failure. No real provider/call acceptance was run in preparation.
+Keep `TELEPHONY_DIALING_ENABLED=false`, `DIALING_ENABLED=false`,
+`AI_SPENDING_ENABLED=false`, `AI_SPENDING_KILL_SWITCH=true`, and
+`public.ai_budget_policy.enabled=false`. Verify login, assigned leads, local
+readiness, and recordings playback after installing rotated storage credentials.
+Do not place a test call or invoke AI providers in this release preparation.
+The systemd preflight and `npm start` reject enabled dialing/spending flags.
 
 Emergency stop: stop vaiket-voice, restore disabled flags in crm.env, restart
 vaiket-crm. Code rollback: use the previous release path with an atomic symlink

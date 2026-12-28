@@ -12,7 +12,7 @@ Environment=NODE_ENV=production
 EnvironmentFile=/etc/vaiket/crm.env
 StateDirectory=vaiket/crm
 StateDirectoryMode=0700
-ExecStartPre=/opt/vaiket/node-v24.13.0/bin/node scripts/check-production-env.mjs
+ExecStartPre=/opt/vaiket/node-v24.13.0/bin/node scripts/check-production-env.mjs --disabled
 ExecStart=/opt/vaiket/node-v24.13.0/bin/node node_modules/next/dist/bin/next start -H 127.0.0.1 -p 3000
 Restart=on-failure
 RestartSec=5s

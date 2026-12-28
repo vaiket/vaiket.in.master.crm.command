@@ -27,8 +27,8 @@ const base = {
   VOBIZ_MEDIA_WS_URL: "wss://voice.vaiket.in/ws",
 };
 
-const check = (extra: Record<string, string> = {}) => spawnSync(process.execPath,
-  [fileURLToPath(new URL("../../scripts/check-production-env.mjs", import.meta.url))],
+const check = (extra: Record<string, string> = {}, args: string[] = []) => spawnSync(process.execPath,
+  [fileURLToPath(new URL("../../scripts/check-production-env.mjs", import.meta.url)), ...args],
   { encoding: "utf8", cwd: tmpdir(), env: { ...base, ...extra } });
 
 test("production config accepts the intended voice domain with dialing disabled", () => {
@@ -42,6 +42,16 @@ test("production config rejects temporary tunnels and localhost callbacks", () =
 
 test("dialing cannot be enabled without required credentials", () => {
   assert.equal(check({ TELEPHONY_DIALING_ENABLED: "true" }).status, 1);
+});
+
+test("disabled release refuses enabled AI spending or dialing even with credentials", () => {
+  assert.equal(check({}, ["--disabled"]).status, 0);
+  const ai = { AI_SPENDING_ENABLED: "true", AI_SPENDING_KILL_SWITCH: "false", GROQ_API_KEY: "test", SARVAM_API_KEY: "test" };
+  assert.equal(check(ai).status, 0);
+  assert.equal(check(ai, ["--disabled"]).status, 1);
+  const dialing = { TELEPHONY_DIALING_ENABLED: "true", VOBIZ_AUTH_ID: "test", VOBIZ_AUTH_TOKEN: "test", VOBIZ_FROM_NUMBER: "+919999000001" };
+  assert.equal(check(dialing).status, 0);
+  assert.equal(check(dialing, ["--disabled"]).status, 1);
 });
 
 test("production rejects weak, reused secrets and public internal origins", () => {

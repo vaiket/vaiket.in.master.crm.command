@@ -12,7 +12,7 @@ Environment=NODE_ENV=production
 EnvironmentFile=/etc/vaiket/voice.env
 StateDirectory=vaiket/voice
 StateDirectoryMode=0750
-ExecStartPre=/opt/vaiket/node-v24.13.0/bin/node scripts/check-production-env.mjs --edge
+ExecStartPre=/opt/vaiket/node-v24.13.0/bin/node scripts/check-production-env.mjs --edge --disabled
 ExecStart=/opt/vaiket/node-v24.13.0/bin/node --import tsx backend/vobiz-edge/server.ts
 Restart=on-failure
 RestartSec=5s
