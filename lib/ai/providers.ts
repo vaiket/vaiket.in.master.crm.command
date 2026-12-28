@@ -52,7 +52,7 @@ export async function recordUsage(input: {
   if (error) console.error("CRM usage tracking write failed.");
 }
 
-export async function transcribeWithGroq(file: File, language?: string, options: { deferUsage?: boolean; prompt?: string; model?: string; onRequest?: () => void } = {}) {
+export async function transcribeWithGroq(file: File, language?: string, options: { deferUsage?: boolean; prompt?: string; model?: string; onRequest?: () => void; signal?: AbortSignal } = {}) {
   const started = Date.now();
   const key = required("GROQ_API_KEY");
   const model = options.model?.trim() || process.env.VOBIZ_GROQ_STT_MODEL?.trim() || process.env.GROQ_STT_MODEL?.trim() || "whisper-large-v3-turbo";
@@ -79,8 +79,24 @@ export async function transcribeWithGroq(file: File, language?: string, options:
   let billedUsd = reservation.estimateUsd; let succeeded = false;
   try {
   options.onRequest?.();
-  const response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "User-Agent": "vaiket-ai-agent-studio/1.0" }, body: form, cache: "no-store" });
-  const raw = await response.text();
+  const timeoutMs = Math.max(1000, Math.min(120000, Number(process.env.VOBIZ_GROQ_STT_TIMEOUT_MS ?? 30000) || 30000));
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
+  let response: Response;
+  try {
+    response = await fetch("https://api.groq.com/openai/v1/audio/transcriptions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "User-Agent": "vaiket-ai-agent-studio/1.0" }, body: form, cache: "no-store", signal });
+  } catch {
+    if (timeoutSignal.aborted) throw new ProviderError("groq", "stt_timeout", "Groq transcription timed out.", 504);
+    if (options.signal?.aborted) throw new ProviderError("groq", "stt_cancelled", "Groq transcription was cancelled.", 499);
+    throw new ProviderError("groq", "stt_network_error", "Groq transcription could not reach the provider.", 503);
+  }
+  let raw: string;
+  try { raw = await response.text(); }
+  catch {
+    if (timeoutSignal.aborted) throw new ProviderError("groq", "stt_timeout", "Groq transcription timed out.", 504);
+    if (options.signal?.aborted) throw new ProviderError("groq", "stt_cancelled", "Groq transcription was cancelled.", 499);
+    throw new ProviderError("groq", "stt_network_error", "Groq transcription response could not be read.", 503);
+  }
   let data: { text?: string; language?: string; duration?: number; error?: { message?: string; type?: string; code?: string } } = {};
   try { data = JSON.parse(raw) as typeof data; } catch { /* preserve meaningful edge failures below */ }
   const providerError = providerErrorPayload(raw);
@@ -133,16 +149,33 @@ export async function respondWithGroq(messages: ChatMessage[], model?: string, o
   const configuredAttempts = Number(process.env.GROQ_LLM_MAX_ATTEMPTS ?? 2);
   const maxAttempts = Math.max(1, Math.min(3, Math.floor(options.maxAttempts ?? configuredAttempts) || 1));
   const reservation = await reserveAiBudget("groq", "conversation_response", Number(process.env.AI_GROQ_LLM_RESERVE_USD ?? 0.1) * maxAttempts);
+  const timeoutMs = Math.max(1000, Math.min(120000, Number(process.env.VOBIZ_GROQ_LLM_TIMEOUT_MS ?? 30000) || 30000));
+  const timeoutSignal = AbortSignal.timeout(timeoutMs);
+  const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
   let billedUsd = reservation.estimateUsd; let succeeded = false;
   try {
   let attempts = 0;
   while (attempts < maxAttempts) {
     attempts += 1;
     options.onRequest?.();
-    const response = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "User-Agent": "vaiket-ai-agent-studio/1.0" }, body: JSON.stringify(requestBody), cache: "no-store", signal: options.signal });
+    let response: Response;
+    try {
+      response = await fetch("https://api.groq.com/openai/v1/chat/completions", { method: "POST", headers: { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "User-Agent": "vaiket-ai-agent-studio/1.0" }, body: JSON.stringify(requestBody), cache: "no-store", signal });
+    } catch {
+      if (timeoutSignal.aborted) throw new ProviderError("groq", "llm_timeout", "Groq response timed out.", 504, { attempts });
+      if (options.signal?.aborted) throw new ProviderError("groq", "llm_cancelled", "Groq response was cancelled.", 499, { attempts });
+      throw new ProviderError("groq", "request_failed", "Groq request could not be completed.", 503, { attempts });
+    }
     const rateLimitHeaders = Object.fromEntries([...response.headers.entries()].filter(([name]) => name.toLowerCase().includes("ratelimit") || name.toLowerCase() === "retry-after"));
     if (!response.ok || !response.body) {
-      const raw = await response.text();
+      let raw: string;
+      try { raw = await response.text(); }
+      catch {
+        const details = { upstreamStatus: response.status, rateLimitHeaders, attempts };
+        if (timeoutSignal.aborted) throw new ProviderError("groq", "llm_timeout", "Groq response timed out.", 504, details);
+        if (options.signal?.aborted) throw new ProviderError("groq", "llm_cancelled", "Groq response was cancelled.", 499, details);
+        throw new ProviderError("groq", "request_failed", "Groq error response could not be read.", 503, details);
+      }
       let data: { error?: { message?: string; type?: string; code?: string } } = {};
       try { data = JSON.parse(raw) as typeof data; } catch { /* preserve meaningful edge failures below */ }
       const providerError = providerErrorPayload(raw);
@@ -169,6 +202,8 @@ export async function respondWithGroq(messages: ChatMessage[], model?: string, o
       if (buffer.trim()) for (const line of buffer.split("\n")) if (line.startsWith("data:")) consume(line.slice(5).trim());
     } catch (error) {
       await reader.cancel().catch(() => undefined);
+      if (timeoutSignal.aborted) throw new ProviderError("groq", "llm_timeout", "Groq response timed out.", 504, { upstreamStatus: 200, rateLimitHeaders, attempts });
+      if (options.signal?.aborted) throw new ProviderError("groq", "llm_cancelled", "Groq response was cancelled.", 499, { upstreamStatus: 200, rateLimitHeaders, attempts });
       if (error instanceof ProviderError) throw error;
       throw new ProviderError("groq", "stream_interrupted", "Groq closed the response stream before completion.", 503, { upstreamStatus: 200, rateLimitHeaders, attempts });
     }

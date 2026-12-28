@@ -12,15 +12,19 @@ const address = server.address();
 assert.ok(address && typeof address !== "string");
 const observed: Array<Record<string, unknown>> = [];
 let connections = 0;
+let disconnectNextFlush = false;
 server.on("connection", (socket) => {
   connections++;
   socket.on("message", (raw) => {
     const message = JSON.parse(raw.toString()) as Record<string, unknown>;
     observed.push(message);
     if (message.type === "flush") {
+      if (disconnectNextFlush) { disconnectNextFlush = false; socket.close(1011, "synthetic provider disconnect"); return; }
       socket.send(JSON.stringify({ type: "audio", data: { audio: Buffer.from([0xff, 0x7f, 0x00]).toString("base64"), content_type: "audio/mulaw" } }));
       socket.send(JSON.stringify({ type: "event", data: { event_type: "final" } }));
-      socket.send(JSON.stringify({ type: "audio", data: { audio: Buffer.from([0xaa]).toString("base64"), content_type: "audio/mulaw" } }));
+      setTimeout(() => {
+        if (socket.readyState === 1) socket.send(JSON.stringify({ type: "audio", data: { audio: Buffer.from([0xaa]).toString("base64"), content_type: "audio/mulaw" } }));
+      }, 20);
     }
   });
 });
@@ -43,18 +47,32 @@ assert.equal(observed[1]?.type, "text");
 assert.equal(observed[2]?.type, "flush");
 assert.equal(audio.length, 1);
 assert.deepEqual([...audio[0]], [0xff, 0x7f, 0x00]);
+await new Promise((resolve) => setTimeout(resolve, 40));
+assert.equal(audio.length, 1, "audio after final was accepted into the completed turn");
 session.close();
 const pooledConfig = { callId: "synthetic-call-pool", languageCode: "hi-IN", speaker: "shubh_enhi_ads", model: "bulbul:v4-flash" as const,
   url: "ws://127.0.0.1:" + address.port + "/text-to-speech/ws" };
-const firstPooled = await acquireSarvamCall(pooledConfig, () => undefined, new AbortController().signal);
+const firstTurnAudio: Buffer[] = [];
+const firstPooled = await acquireSarvamCall(pooledConfig, chunk => firstTurnAudio.push(chunk), new AbortController().signal);
 firstPooled.sendText("पहला वाक्य।"); await firstPooled.flush(); firstPooled.close();
 const connectedAfterFirst = connections;
-const secondPooled = await acquireSarvamCall(pooledConfig, () => undefined, new AbortController().signal);
+const nextTurnAudio: Buffer[] = [];
+const secondPooled = await acquireSarvamCall(pooledConfig, chunk => nextTurnAudio.push(chunk), new AbortController().signal);
 secondPooled.sendText("दूसरा वाक्य।"); await secondPooled.flush(); secondPooled.close();
-assert.equal(connections, connectedAfterFirst, "Sarvam session was not reused across turns");
+assert.equal(connections, connectedAfterFirst + 1, "Sarvam turn did not receive an isolated provider socket");
+await new Promise((resolve) => setTimeout(resolve, 40));
+assert.equal(firstTurnAudio.length, 1, "late audio changed a completed turn");
+assert.equal(nextTurnAudio.length, 1, "late audio from the completed turn reached the next turn");
+assert.deepEqual([...nextTurnAudio[0]], [0xff, 0x7f, 0x00]);
 closeSarvamCall(pooledConfig.callId);
+const disconnectedConfig = { ...pooledConfig, callId: "synthetic-call-disconnect" };
+const disconnectedTurn = await acquireSarvamCall(disconnectedConfig, () => undefined, new AbortController().signal);
+disconnectNextFlush = true;
+disconnectedTurn.sendText("Synthetic provider outage.");
+await assert.rejects(disconnectedTurn.flush(), /socket closed/u);
+disconnectedTurn.close();
 await new Promise((resolve) => server.close(resolve));
-console.log(JSON.stringify({ result: "passed", network: "local fake Sarvam WebSocket", audioCodec: "mulaw", sampleRate: 8000, textChunks: 1, audioChunks: audio.length, pooledTurns: 2, pooledConnections: 1 }));
+console.log(JSON.stringify({ result: "passed", network: "local fake Sarvam WebSocket", audioCodec: "mulaw", sampleRate: 8000, textChunks: 1, audioChunks: audio.length, isolatedTurns: 2, lateAudioCrossTurn: false, disconnectRecovery: "active turn rejected and socket discarded" }));
 }
 
 main().catch((error: unknown) => {

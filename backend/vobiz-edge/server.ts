@@ -38,6 +38,15 @@ type RecordedAudio = { offsetMs: number; pcm: Buffer };
 type Session = { callId: string; streamId: string; agentId: string; conversationId: string; direction: string; recordingConsent: boolean; silenceTimeoutSeconds: number; aiRetryAttempts: number; allowInterruptions: boolean; socket: WebSocket; generation: number; speaking: boolean; silenceMs: number; speechMs: number; speechCandidateMs: number; bargeInTriggered: boolean; utterance: Buffer[]; utteranceBytes: number; preRoll: Buffer[]; processing: boolean; turnAborter: AbortController | null; currentTurnId: string; currentTrace: VoiceTrace; lastSpeechFrameMs: number; lastEndpointMs: number; inboundPcm: RecordedAudio[]; outboundPcm: RecordedAudio[]; recordedBytes: number; closed: boolean; tracks: string[]; encoding: string; sampleRate: number; startedAt: number; lastMediaAt: number; lastPongAt: number; lifetimeTimer: NodeJS.Timeout | null; idleTimer: NodeJS.Timeout | null; heartbeatTimer: NodeJS.Timeout | null; recordingClockOffsetMs: number | null; lastDiagnosticAt: number; lastSpeechAt: number; silenceTimeoutMs: number; silenceTimer: NodeJS.Timeout | null; hangupRequested: boolean; noiseFloor: number; lastSequenceNumber: number | null; diagnostics: Diagnostics };
 const sessions = new Set<Session>();
 const pendingRecordingSaves = new Set<Promise<void>>();
+let sessionsAccepted = 0;
+let sessionsClosed = 0;
+let abnormalSessionCloses = 0;
+let sessionsErrored = 0;
+let failedMediaTurns = 0;
+let failedGreetings = 0;
+let peakSessionCount = 0;
+let peakOutboundBufferedBytes = 0;
+let peakUtteranceBytes = 0;
 const loopDelay = monitorEventLoopDelay({ resolution: 20 });
 loopDelay.enable();
 let lastResourceSample = performance.now();
@@ -51,7 +60,7 @@ const MAX_SOCKET_BUFFER_BYTES = 1_000_000;
 const VAD_BASE_RMS = Math.max(100, Math.min(2000, Number(process.env.VOBIZ_VAD_RMS_THRESHOLD ?? 250) || 250));
 const VAD_MIN_SPEECH_MS = Math.max(100, Math.min(1000, Number(process.env.VOBIZ_VAD_MIN_SPEECH_MS ?? 200) || 200));
 const VAD_END_SILENCE_MS = Math.max(300, Math.min(1500, Number(process.env.VOBIZ_VAD_END_SILENCE_MS ?? 600) || 600));
-const VAD_END_MIN_MS = Math.max(250, Math.min(VAD_END_SILENCE_MS, Number(process.env.VOBIZ_VAD_END_MIN_MS ?? 400) || 400));
+const VAD_END_MIN_MS = Math.max(250, Math.min(VAD_END_SILENCE_MS, Number(process.env.VOBIZ_VAD_END_MIN_MS ?? 550) || 550));
 const VAD_END_MAX_MS = Math.max(VAD_END_SILENCE_MS, Math.min(1500, Number(process.env.VOBIZ_VAD_END_MAX_MS ?? 850) || 850));
 const VAD_END_BASE_MS = Math.max(VAD_END_MIN_MS, Math.min(VAD_END_MAX_MS, Number(process.env.VOBIZ_VAD_END_BASE_MS ?? VAD_END_SILENCE_MS) || VAD_END_SILENCE_MS));
 const VAD_INTERRUPT_MIN_MS = Math.max(60, Math.min(300, Number(process.env.VOBIZ_VAD_INTERRUPT_MIN_MS ?? 120) || 120));
@@ -413,7 +422,7 @@ async function processGreeting(session: Session) {
     session.diagnostics.successfulTurns++;
     session.diagnostics.lastTurnStatus = "greeting_complete";
     await playWav(session, getWav(Buffer.from(result.audio, "base64"), result.contentType ?? "audio/wav"), generation);
-  } catch (error) { console.error("Vobiz greeting failed:", error instanceof Error ? error.name : "unknown"); }
+  } catch (error) { failedGreetings++; console.error("Vobiz greeting failed:", error instanceof Error ? error.name : "unknown"); }
   finally {
     if (session.turnAborter === aborter) session.turnAborter = null;
     session.processing = false;
@@ -466,6 +475,7 @@ async function processTurn(session: Session) {
     if (generation !== session.generation || session.closed) return;
     await playWav(session, getWav(Buffer.from(result.audio, "base64"), result.contentType ?? "audio/wav"), generation);
   } catch (error) {
+    failedMediaTurns++;
     console.error("Vobiz AI turn failed:", error instanceof Error ? error.name : "unknown");
   } finally {
     if (session.turnAborter === aborter) session.turnAborter = null;
@@ -658,6 +668,8 @@ webSockets.on("connection", (socket: WebSocket, _request: http.IncomingMessage, 
     diagnostics: { mediaFrames: 0, inboundFrames: 0, ignoredTrackFrames: 0, missingTrackFrames: 0, malformedFrames: 0, decodedBytes: 0, pcmuPayloadBytes: 0, pcmuSilenceBytes: 0, pcmuAllSilenceFrames: 0, sequenceGaps: 0, chunkGaps: 0, timestampGaps: 0, timestampBackwards: 0, firstMediaTimestampMs: null, lastMediaTimestampMs: null, lastChunk: null, rmsSumSquares: 0, rmsFrames: 0, maxRms: 0, lastThresholdRms: VAD_BASE_RMS, lastEndpointThresholdMs: null, framesAboveThreshold: 0, speechFrames: 0, speechDuringPlaybackFrames: 0, speechDuringProcessingFrames: 0, speechOnsets: 0, dispatchedTurns: 0, noSpeechTurns: 0, successfulTurns: 0, playAudioChunks: 0, clearAudioCount: 0, checkpointCount: 0, stopCommands: 0, firstAudioByteMs: null, lastStageLatency: {}, lastTurnStatus: "connected" },
   };
   sessions.add(session);
+  sessionsAccepted++;
+  peakSessionCount = Math.max(peakSessionCount, sessions.size);
   session.lifetimeTimer = setTimeout(() => socket.terminate(), MAX_SESSION_MS);
   session.idleTimer = setInterval(() => { if (Date.now() - session.lastMediaAt > IDLE_SESSION_MS) socket.terminate(); }, 5000);
   session.heartbeatTimer = setInterval(() => {
@@ -724,6 +736,8 @@ webSockets.on("connection", (socket: WebSocket, _request: http.IncomingMessage, 
   socket.on("close", (code, reason) => {
     if (session.closed) return;
     session.closed = true; session.generation++; sessions.delete(session);
+    sessionsClosed++;
+    if (code !== 1000) abnormalSessionCloses++;
     session.turnAborter?.abort();
     if (session.lifetimeTimer) clearTimeout(session.lifetimeTimer);
     if (session.idleTimer) clearInterval(session.idleTimer);
@@ -737,6 +751,7 @@ webSockets.on("connection", (socket: WebSocket, _request: http.IncomingMessage, 
   socket.on("error", (error) => {
     if (session.closed) return;
     session.closed = true; session.generation++; sessions.delete(session);
+    sessionsErrored++;
     session.turnAborter?.abort();
     if (session.lifetimeTimer) clearTimeout(session.lifetimeTimer);
     if (session.idleTimer) clearInterval(session.idleTimer);
@@ -757,7 +772,15 @@ const resourceTimer = setInterval(() => {
   const now = performance.now();
   const elapsedUs = Math.max(1, (now - lastResourceSample) * 1000);
   const cpu = process.cpuUsage(lastCpuSample);
-  console.log(JSON.stringify({ event: "voice_runtime_metrics", activeSessions: sessions.size,
+  const active = [...sessions];
+  const outboundBufferedBytes = active.reduce((sum, session) => sum + session.socket.bufferedAmount, 0);
+  const pendingUtteranceBytes = active.reduce((sum, session) => sum + session.utteranceBytes, 0);
+  const recordingBufferedBytes = active.reduce((sum, session) => sum + session.recordedBytes, 0);
+  peakOutboundBufferedBytes = Math.max(peakOutboundBufferedBytes, outboundBufferedBytes);
+  peakUtteranceBytes = Math.max(peakUtteranceBytes, pendingUtteranceBytes);
+  console.log(JSON.stringify({ event: "voice_runtime_metrics", activeSessions: active.length, peakSessionCount,
+    sessionsAccepted, sessionsClosed, abnormalSessionCloses, sessionsErrored, failedMediaTurns, failedGreetings,
+    outboundBufferedBytes, peakOutboundBufferedBytes, pendingUtteranceBytes, peakUtteranceBytes, recordingBufferedBytes,
     rssBytes: process.memoryUsage().rss, heapUsedBytes: process.memoryUsage().heapUsed,
     cpuPercent: Number(((cpu.user + cpu.system) / elapsedUs * 100).toFixed(2)),
     eventLoopDelayP95Ms: Number((loopDelay.percentile(95) / 1e6).toFixed(2)), voiceStages: voiceMetricSnapshot() }));

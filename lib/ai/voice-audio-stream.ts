@@ -2,8 +2,14 @@ import { performance } from "node:perf_hooks";
 import { VoicePhrases } from "./voice-phrases";
 
 type TtsSession = { sendText(text: string): void; flush(): Promise<void>; close(): void };
+const AUDIO_QUEUE_LIMIT_BYTES = 256 * 1024;
+const AUDIO_CHUNK_LIMIT_BYTES = 64 * 1024;
+const queueMetrics = { activeStreams: 0, textPhrases: 0, textCharacters: 0, audioBytes: 0,
+  peakTextPhrases: 0, peakTextCharacters: 0, peakAudioBytes: 0 };
 
-/** Streams each completed phrase through one TTS connection while the LLM continues. */
+export function voiceAudioQueueSnapshot() { return { ...queueMetrics }; }
+
+/** Streams completed LLM phrases through one TTS connection with bounded producer queues. */
 export async function createVoiceAudioStream<T>(options: {
   openTts: (onAudio: (audio: Buffer) => void, signal: AbortSignal) => Promise<TtsSession>;
   runLlm: (onDelta: (delta: string) => void, signal: AbortSignal) => Promise<T>;
@@ -19,72 +25,156 @@ export async function createVoiceAudioStream<T>(options: {
   if (options.signal?.aborted) aborter.abort();
   const phrases = new VoicePhrases(100, 3000);
   let generatedText = "";
-  const queue: string[] = [];
-  let queueChars = 0;
-  let finished = false;
-  let wake: (() => void) | null = null;
-  let firstAudioResolve!: () => void;
-  let firstAudioReject!: (error: Error) => void;
-  let firstAudioSeen = false;
+  const textQueue: string[] = [];
+  let textQueueChars = 0;
+  let finishedText = false;
+  let sourceFinished = false;
   let streamClosed = false;
+  let firstAudioSeen = false;
   let firstTtsPhraseSeen = false;
-  const firstAudio = new Promise<void>((resolve, reject) => { firstAudioResolve = resolve; firstAudioReject = reject; });
-  void firstAudio.catch(() => undefined);
+  let textMetricsReleased = false;
+  let streamMetricsReleased = false;
+  let sessionReleased = false;
+  const audioQueue: Uint8Array[] = [];
+  let audioQueueBytes = 0;
+  const wakeTextWorker: { current: (() => void) | null } = { current: null };
+  const wakeStreamReader: { current: (() => void) | null } = { current: null };
+  let session: TtsSession | null = null;
+  const closeSession = () => {
+    if (!session || sessionReleased) return;
+    sessionReleased = true;
+    try { session.close(); } catch { /* provider teardown is best effort after cancellation */ }
+  };
   let controller!: ReadableStreamDefaultController<Uint8Array>;
+  let resolveFirstAudio!: () => void;
+  let rejectFirstAudio!: (error: Error) => void;
+  const firstAudio = new Promise<void>((resolve, reject) => { resolveFirstAudio = resolve; rejectFirstAudio = reject; });
+  void firstAudio.catch(() => undefined);
+
+  const releaseQueues = (force = false) => {
+    if (!textMetricsReleased && (force || sourceFinished || streamClosed)) {
+      textMetricsReleased = true;
+      queueMetrics.textPhrases = Math.max(0, queueMetrics.textPhrases - textQueue.length);
+      queueMetrics.textCharacters = Math.max(0, queueMetrics.textCharacters - textQueueChars);
+      textQueue.length = 0;
+      textQueueChars = 0;
+    }
+    if (force) {
+      queueMetrics.audioBytes = Math.max(0, queueMetrics.audioBytes - audioQueueBytes);
+      audioQueue.length = 0;
+      audioQueueBytes = 0;
+    }
+    if (!streamMetricsReleased && (force || (streamClosed && sourceFinished && audioQueueBytes === 0))) {
+      streamMetricsReleased = true;
+      queueMetrics.activeStreams = Math.max(0, queueMetrics.activeStreams - 1);
+    }
+  };
+
+  const closeIfDrained = () => {
+    if (sourceFinished && audioQueueBytes === 0 && !streamClosed) {
+      streamClosed = true;
+      try { controller.close(); } catch { /* stream was already cancelled */ }
+      releaseQueues();
+    }
+  };
+
   const body = new ReadableStream<Uint8Array>({
     start(value) { controller = value; },
-    cancel() { streamClosed = true; aborter.abort(); },
-  }, new ByteLengthQueuingStrategy({ highWaterMark: 256 * 1024 }));
-  let session: TtsSession | null = null;
+    pull(value) {
+      const chunk = audioQueue.shift();
+      if (chunk) {
+        audioQueueBytes -= chunk.byteLength;
+        queueMetrics.audioBytes = Math.max(0, queueMetrics.audioBytes - chunk.byteLength);
+        value.enqueue(chunk);
+        return;
+      }
+      if (sourceFinished) { closeIfDrained(); return; }
+      return new Promise<void>(resolve => { wakeStreamReader.current = resolve; });
+    },
+    cancel() {
+      streamClosed = true;
+      aborter.abort();
+      wakeStreamReader.current?.();
+      wakeTextWorker.current?.();
+      releaseQueues(true);
+    },
+  }, new ByteLengthQueuingStrategy({ highWaterMark: 0 }));
+
+  queueMetrics.activeStreams++;
+  const fail = (error: unknown) => {
+    if (streamClosed) return;
+    const failure = error instanceof Error ? error : new Error("Voice stream failed.");
+    streamClosed = true;
+    sourceFinished = true;
+    if (!firstAudioSeen) rejectFirstAudio(failure);
+    try { controller.error(failure); } catch { /* stream was already closed */ }
+    aborter.abort();
+    closeSession();
+    wakeStreamReader.current?.();
+    wakeTextWorker.current?.();
+    releaseQueues(true);
+  };
+
   aborter.signal.addEventListener("abort", () => {
-    wake?.();
-    session?.close();
     if (!streamClosed) {
       streamClosed = true;
-      if (!firstAudioSeen) firstAudioReject(new Error("Voice stream was cancelled."));
+      sourceFinished = true;
+      if (!firstAudioSeen) rejectFirstAudio(new Error("Voice stream was cancelled."));
       try { controller.error(new Error("Voice stream was cancelled.")); } catch { /* stream already closed */ }
     }
+    closeSession();
+    wakeStreamReader.current?.();
+    wakeTextWorker.current?.();
+    releaseQueues(true);
   }, { once: true });
-  const fail = (error: unknown) => {
-    const failure = error instanceof Error ? error : new Error("Voice stream failed.");
-    if (!firstAudioSeen) firstAudioReject(failure);
-    if (!streamClosed) { streamClosed = true; controller.error(failure); }
-    aborter.abort();
-    session?.close();
-    wake?.();
-  };
+
   const pushAudio = (audio: Buffer) => {
-    if (streamClosed || aborter.signal.aborted) return;
-    if (!audio.length) return;
-    if (audio.length > 64 * 1024 || (controller.desiredSize ?? 0) < audio.length) {
+    if (streamClosed || aborter.signal.aborted || !audio.length) return;
+    if (audio.length > AUDIO_CHUNK_LIMIT_BYTES || audioQueueBytes + audio.length > AUDIO_QUEUE_LIMIT_BYTES) {
       fail(new Error("Voice audio queue exceeded its limit."));
       return;
     }
-    controller.enqueue(new Uint8Array(audio));
+    const chunk = new Uint8Array(audio);
+    audioQueue.push(chunk);
+    audioQueueBytes += chunk.byteLength;
+    queueMetrics.audioBytes += chunk.byteLength;
+    queueMetrics.peakAudioBytes = Math.max(queueMetrics.peakAudioBytes, audioQueueBytes);
     if (!firstAudioSeen) {
       firstAudioSeen = true;
       options.onTrace?.("first_audio", performance.now() - started);
-      firstAudioResolve();
+      resolveFirstAudio();
     }
+    wakeStreamReader.current?.();
   };
-  const enqueue = (phrase: string) => {
+
+  const enqueueText = (phrase: string) => {
     if (!phrase || aborter.signal.aborted) return;
-    queue.push(phrase);
-    queueChars += phrase.length;
-    if (queue.length > 8 || queueChars > 1200) throw new Error("Voice text queue exceeded its limit.");
-    wake?.();
+    textQueue.push(phrase);
+    textQueueChars += phrase.length;
+    queueMetrics.textPhrases++;
+    queueMetrics.textCharacters += phrase.length;
+    queueMetrics.peakTextPhrases = Math.max(queueMetrics.peakTextPhrases, queueMetrics.textPhrases);
+    queueMetrics.peakTextCharacters = Math.max(queueMetrics.peakTextCharacters, queueMetrics.textCharacters);
+    if (textQueue.length > 8 || textQueueChars > 1200) throw new Error("Voice text queue exceeded its limit.");
+    wakeTextWorker.current?.();
   };
-  let worker: Promise<void> | null = null;
-  const take = async (): Promise<string | null> => {
-    while (!queue.length && !finished && !aborter.signal.aborted) await new Promise<void>(resolve => { wake = resolve; });
-    wake = null;
-    const phrase = queue.shift();
-    if (phrase) { queueChars -= phrase.length; return phrase; }
+
+  const takeText = async (): Promise<string | null> => {
+    while (!textQueue.length && !finishedText && !aborter.signal.aborted) await new Promise<void>(resolve => { wakeTextWorker.current = resolve; });
+    wakeTextWorker.current = null;
+    const phrase = textQueue.shift();
+    if (phrase) {
+      textQueueChars -= phrase.length;
+      queueMetrics.textPhrases = Math.max(0, queueMetrics.textPhrases - 1);
+      queueMetrics.textCharacters = Math.max(0, queueMetrics.textCharacters - phrase.length);
+      return phrase;
+    }
     return null;
   };
-  const startWorker = () => (async () => {
+
+  const runWorker = async () => {
     while (true) {
-      const phrase = await take();
+      const phrase = await takeText();
       if (phrase === null) return;
       if (!firstTtsPhraseSeen) {
         firstTtsPhraseSeen = true;
@@ -93,18 +183,18 @@ export async function createVoiceAudioStream<T>(options: {
       session!.sendText(phrase);
       await session!.flush();
     }
-  })();
+  };
+
   let llmTask: Promise<T>;
   try {
     llmTask = options.runLlm(delta => {
       generatedText += delta;
-      for (const phrase of phrases.push(delta)) enqueue(phrase);
+      for (const phrase of phrases.push(delta)) enqueueText(phrase);
     }, aborter.signal).then(async answer => {
       await options.onLlmComplete?.(answer);
-      for (const phrase of phrases.finish()) enqueue(phrase);
-      finished = true;
-      const resume = wake as (() => void) | null;
-      resume?.();
+      for (const phrase of phrases.finish()) enqueueText(phrase);
+      finishedText = true;
+      wakeTextWorker.current?.();
       return answer;
     }).catch(async error => {
       if (generatedText.trim()) await options.onLlmPartial?.(generatedText.trim()).catch(() => undefined);
@@ -117,25 +207,35 @@ export async function createVoiceAudioStream<T>(options: {
     fail(error);
     throw error;
   }
+
+  let worker: Promise<void>;
   try {
     session = await options.openTts(pushAudio, aborter.signal);
     if (aborter.signal.aborted) throw new Error("Voice stream was cancelled.");
-    worker = startWorker();
+    worker = runWorker();
     void worker.catch(fail);
   } catch (error) {
     fail(error);
+    closeSession();
     options.signal?.removeEventListener("abort", abortFromCaller);
     throw error;
   }
+
   const completion = (async () => {
     try {
       const answer = await llmTask;
       await worker;
       if (!firstAudioSeen) throw new Error("Voice synthesis produced no audio.");
-      if (!streamClosed) { streamClosed = true; controller.close(); }
+      sourceFinished = true;
+      closeIfDrained();
+      wakeStreamReader.current?.();
       return answer;
     } catch (error) { fail(error); throw error; }
-    finally { session?.close(); options.signal?.removeEventListener("abort", abortFromCaller); }
+    finally {
+      closeSession();
+      options.signal?.removeEventListener("abort", abortFromCaller);
+      releaseQueues();
+    }
   })();
   void completion.catch(() => undefined);
   const timeout = setTimeout(() => fail(new Error("Voice synthesis produced no prompt audio.")), 20_000);

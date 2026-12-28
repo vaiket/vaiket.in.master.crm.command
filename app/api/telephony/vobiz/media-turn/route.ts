@@ -10,8 +10,9 @@ import { acquireSarvamCall, closeSarvamCall } from "../../../../../lib/ai/sarvam
 import { createVoiceAudioStream } from "../../../../../lib/ai/voice-audio-stream";
 import { rateLimit } from "../../../../../lib/server/rate-limit";
 import { reserveAiBudget, sarvamCostUsd, settleAiBudget, withAiBudgetActor } from "../../../../../lib/ai/budget";
-import { deliverVoiceTurns, enqueueVoiceTurn, stableVoiceTurnId } from "../../../../../lib/telephony/voice-turn-spool";
+import { deliverVoiceTurns, enqueueVoiceTurn, stableVoiceTurnId, voiceTurnSpoolStats } from "../../../../../lib/telephony/voice-turn-spool";
 import { voiceNowMs, voiceTraceDurations, type VoiceTrace } from "../../../../../lib/telephony/voice-trace";
+import { voiceAudioQueueSnapshot } from "../../../../../lib/ai/voice-audio-stream";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -24,10 +25,19 @@ let turnDeliveryStarted = false;
 function scheduleTurnDelivery() {
   if (!turnDeliveryStarted) {
     turnDeliveryStarted = true;
-    const timer = setInterval(() => { void deliverVoiceTurns().catch(() => console.error("Voice turn spool scan failed.")); }, 30_000);
+    const timer = setInterval(() => { void drainVoiceTurnSpool(); }, 30_000);
     timer.unref?.();
+    const queueTimer = setInterval(() => console.log(JSON.stringify({ event: "voice_audio_queue_metrics", ...voiceAudioQueueSnapshot() })), 30_000);
+    queueTimer.unref?.();
   }
-  void deliverVoiceTurns().catch(() => console.error("Voice turn spool scan failed."));
+  void drainVoiceTurnSpool();
+}
+async function drainVoiceTurnSpool() {
+  try {
+    const delivery = await deliverVoiceTurns();
+    const spool = await voiceTurnSpoolStats();
+    console.log(JSON.stringify({ event: "voice_turn_spool_metrics", ...delivery, ...spool }));
+  } catch { console.error("Voice turn spool scan failed."); }
 }
 const AGENT_CACHE_TTL_MS = 60000;
 const CONTEXT_CACHE_TTL_MS = 10 * 60 * 1000;
@@ -304,7 +314,7 @@ export async function POST(request: Request) {
     const audioFile = new File([audioBytes], "caller.wav", { type: "audio/wav" });
     const sttPrompt = process.env.VOBIZ_STT_PROMPT?.trim() || `${agent.name}; Vaiket; Vaiket ReVibe; seller profile; seller registration; refurbished laptops; product listing; GST; PAN; verification. This is a Hindi and Hinglish phone call. Transcribe exactly what the caller says, preserving English business terms in English. Do not summarize or translate.`;
     const transcribed = await transcribeWithGroq(audioFile, agent.language || undefined, { deferUsage: true, prompt: sttPrompt,
-      model: process.env.VOBIZ_GROQ_STT_MODEL?.trim() || "whisper-large-v3", onRequest: () => { trace.sttRequest = voiceNowMs(); } });
+      model: process.env.VOBIZ_GROQ_STT_MODEL?.trim() || "whisper-large-v3", signal: request.signal, onRequest: () => { trace.sttRequest = voiceNowMs(); } });
     trace.sttComplete = voiceNowMs();
     text = transcribed.text.trim();
     transcribedLanguage = transcribed.language;
@@ -351,6 +361,7 @@ export async function POST(request: Request) {
     }
     return NextResponse.json({ transcript: text, response: responseText, audio: tts.audioContent, audioCodec: tts.codec, sampleRate: tts.sampleRate, contentType: tts.contentType, allowInterruptions: agent.allow_interruptions !== false, latency });
   } catch (error) {
+    console.error("Vobiz media turn failed:", error instanceof Error ? error.name : "unknown");
     return NextResponse.json({ error: "AI media turn failed." }, { status: 502 });
   }
   });

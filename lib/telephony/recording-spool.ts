@@ -1,13 +1,26 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, rename, unlink } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, rename, stat, unlink } from "node:fs/promises";
 import { join } from "node:path";
 
 export type SpoolRecording = { callId: string; conversationId: string; direction: "incoming" | "outgoing"; channels: 2; audio: Buffer; checksumSha256: string };
 const magic = Buffer.from("VREC1");
 const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
 const nameFor = (callId: string, conversationId: string) => `${createHash("sha256").update(`${callId}:${conversationId}`).digest("hex")}.rec`;
+let enqueueTail: Promise<void> = Promise.resolve();
 
-export async function enqueueRecording(directory: string, input: Omit<SpoolRecording, "checksumSha256">) {
+function spoolLimitBytes() {
+  const value = Number(process.env.VOBIZ_RECORDING_SPOOL_MAX_BYTES ?? 1_073_741_824);
+  if (!Number.isSafeInteger(value) || value < 1_048_576) throw new Error("VOBIZ_RECORDING_SPOOL_MAX_BYTES must be at least 1 MiB.");
+  return value;
+}
+
+export function enqueueRecording(directory: string, input: Omit<SpoolRecording, "checksumSha256">) {
+  const task = enqueueTail.then(() => writeRecording(directory, input));
+  enqueueTail = task.then(() => undefined, () => undefined);
+  return task;
+}
+
+async function writeRecording(directory: string, input: Omit<SpoolRecording, "checksumSha256">) {
   await mkdir(directory, { recursive: true, mode: 0o750 });
   const path = join(directory, nameFor(input.callId, input.conversationId));
   const checksumSha256 = digest(input.audio);
@@ -23,6 +36,13 @@ export async function enqueueRecording(directory: string, input: Omit<SpoolRecor
   if (metadata.length > 4096) throw new Error("Recording spool metadata is too large.");
   const prefix = Buffer.alloc(9);
   magic.copy(prefix, 0); prefix.writeUInt32BE(metadata.length, 5);
+  let spoolBytes = 0;
+  for (const name of await readdir(directory)) {
+    if (!name.endsWith(".rec") && !name.endsWith(".tmp")) continue;
+    try { spoolBytes += (await stat(join(directory, name))).size; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+  }
+  if (spoolBytes + prefix.length + metadata.length + input.audio.length > spoolLimitBytes()) throw new Error("Recording spool disk limit reached.");
   const temporary = `${path}.${randomUUID()}.tmp`;
   const file = await open(temporary, "wx", 0o600);
   try {

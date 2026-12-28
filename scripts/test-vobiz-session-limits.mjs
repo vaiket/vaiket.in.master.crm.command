@@ -17,7 +17,7 @@ const secret = "synthetic-session-secret";
 const edge = spawn(process.execPath, ["node_modules/tsx/dist/cli.mjs", "backend/vobiz-edge/server.ts"], {
   env: { ...process.env, VOBIZ_EDGE_PORT: String(port), VOBIZ_CRM_INTERNAL_ORIGIN: "http://127.0.0.1:1", VOBIZ_RECORDING_SPOOL_DIR: spoolDir,
     VOBIZ_MEDIA_SECRET: secret, VOBIZ_EDGE_SECRET: "synthetic-edge-secret",
-    VOBIZ_AUTH_TOKEN: "synthetic-webhook-secret", VOBIZ_MAX_CONCURRENT_SESSIONS: "1" },
+    VOBIZ_AUTH_TOKEN: "synthetic-webhook-secret", VOBIZ_MAX_CONCURRENT_SESSIONS: "1", VOBIZ_METRICS_INTERVAL_MS: "1000" },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let logs = "";
@@ -44,7 +44,17 @@ try {
   });
   assert.equal(status, 503);
   assert.equal((await fetch(`http://127.0.0.1:${port}/healthz`)).status, 200);
-  console.log(JSON.stringify({ result: "passed", concurrentLimit: 1, secondSessionStatus: status }));
+  first.terminate();
+  let snapshot = null;
+  for (let i = 0; i < 40 && !snapshot; i++) {
+    for (const line of logs.split(/\r?\n/u)) {
+      try { const parsed = JSON.parse(line); if (parsed.event === "voice_runtime_metrics" && parsed.activeSessions === 0 && parsed.sessionsClosed === 1) snapshot = parsed; } catch { /* startup logs */ }
+    }
+    if (!snapshot) await new Promise(resolve => setTimeout(resolve, 100));
+  }
+  assert.ok(snapshot, `Abnormal WebSocket close did not clean up the edge session: ${logs}`);
+  assert.equal(snapshot.abnormalSessionCloses, 1);
+  console.log(JSON.stringify({ result: "passed", concurrentLimit: 1, secondSessionStatus: status, abnormalWebSocketCleanup: "passed", activeSessionsAfterClose: snapshot.activeSessions }));
 } finally {
   first?.close();
   edge.kill();

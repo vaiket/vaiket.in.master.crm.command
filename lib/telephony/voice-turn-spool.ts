@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
-import { mkdir, open, readFile, readdir, rename, unlink } from "node:fs/promises";
+import { mkdir, open, readFile, readdir, rename, stat, unlink } from "node:fs/promises";
 import { isAbsolute, join } from "node:path";
 import { createAdminClient } from "../supabase/admin";
 
@@ -32,13 +32,43 @@ export function stableVoiceTurnId(id: string, suffix: string) {
   return `${hex.slice(0, 8)}-${hex.slice(8, 12)}-${hex.slice(12, 16)}-${hex.slice(16, 20)}-${hex.slice(20)}`;
 }
 
-export async function enqueueVoiceTurn(job: Omit<VoiceTurnJob, "id"> & { id?: string }) {
+let enqueueTail: Promise<void> = Promise.resolve();
+function spoolLimitBytes() {
+  const value = Number(process.env.VOBIZ_TURN_SPOOL_MAX_BYTES ?? 536_870_912);
+  if (!Number.isSafeInteger(value) || value < 32_000) throw new Error("VOBIZ_TURN_SPOOL_MAX_BYTES must be at least 32,000 bytes.");
+  return value;
+}
+
+export async function voiceTurnSpoolStats(directory = voiceTurnSpoolDirectory()) {
+  let names: string[];
+  try { names = await readdir(directory); }
+  catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { files: 0, bytes: 0, pendingJobs: 0 }; throw error; }
+  let bytes = 0;
+  let pendingJobs = 0;
+  for (const name of names) {
+    if (!name.endsWith(".turn") && !name.endsWith(".tmp")) continue;
+    try { bytes += (await stat(join(directory, name))).size; }
+    catch (error) { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; }
+    if (name.endsWith(".turn")) pendingJobs++;
+  }
+  return { files: names.filter(name => name.endsWith(".turn") || name.endsWith(".tmp")).length, bytes, pendingJobs };
+}
+
+export function enqueueVoiceTurn(job: Omit<VoiceTurnJob, "id"> & { id?: string }) {
+  const task = enqueueTail.then(() => writeVoiceTurn(job));
+  enqueueTail = task.then(() => undefined, () => undefined);
+  return task;
+}
+
+async function writeVoiceTurn(job: Omit<VoiceTurnJob, "id"> & { id?: string }) {
   const directory = voiceTurnSpoolDirectory();
   await mkdir(directory, { recursive: true, mode: 0o700 });
   const item: VoiceTurnJob = { ...job, id: job.id ?? randomUUID() };
   if (!/^[\da-f-]{36}$/i.test(item.id) || !item.conversationId || !item.callId || item.text.length > 10000) throw new Error("Invalid voice turn persistence job.");
   const bytes = Buffer.from(JSON.stringify(item), "utf8");
   if (bytes.length > 32_000) throw new Error("Voice turn persistence job is too large.");
+  const spool = await voiceTurnSpoolStats(directory);
+  if (spool.bytes + bytes.length > spoolLimitBytes()) throw new Error("Voice turn spool disk limit reached.");
   const destination = join(directory, `${Date.now()}-${item.id}.turn`);
   const temporary = `${destination}.${randomUUID()}.tmp`;
   const file = await open(temporary, "wx", 0o600);

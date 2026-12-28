@@ -56,7 +56,7 @@ probe.close(); await once(probe, "close");
 const spoolDir = await mkdtemp(join(tmpdir(), "vaiket-recording-test-"));
 
 const child = spawn(process.execPath, ["node_modules/tsx/dist/cli.mjs", "backend/vobiz-edge/server.ts"], {
-  env: { ...process.env, VOBIZ_EDGE_PORT: String(edgePort), VOBIZ_CRM_INTERNAL_ORIGIN: `http://127.0.0.1:${crmPort}`, VOBIZ_RECORDING_SPOOL_DIR: spoolDir, VOBIZ_MEDIA_SECRET: mediaSecret, VOBIZ_EDGE_SECRET: edgeSecret, VOBIZ_AUTH_TOKEN: "unused-test-token", VOBIZ_VAD_END_SILENCE_MS: "600", VOBIZ_VAD_END_MIN_MS: "350", VOBIZ_VAD_END_BASE_MS: "600", VOBIZ_VAD_END_MAX_MS: "850" },
+  env: { ...process.env, VOBIZ_EDGE_PORT: String(edgePort), VOBIZ_CRM_INTERNAL_ORIGIN: `http://127.0.0.1:${crmPort}`, VOBIZ_RECORDING_SPOOL_DIR: spoolDir, VOBIZ_MEDIA_SECRET: mediaSecret, VOBIZ_EDGE_SECRET: edgeSecret, VOBIZ_AUTH_TOKEN: "unused-test-token", VOBIZ_VAD_END_SILENCE_MS: "600", VOBIZ_VAD_END_MIN_MS: "550", VOBIZ_VAD_END_BASE_MS: "600", VOBIZ_VAD_END_MAX_MS: "850" },
   stdio: ["ignore", "pipe", "pipe"],
 });
 let logs = "";
@@ -94,18 +94,30 @@ const observed = [];
 socket.on("message", (raw) => { observed.push(JSON.parse(raw.toString())); });
 let sequenceNumber = 0; let timestamp = 0; let mediaChunk = 0;
 socket.send(JSON.stringify({ sequenceNumber: sequenceNumber++, event: "start", start: { callId, streamId: "sim-stream-1", tracks: ["inbound"], mediaFormat: { encoding: "audio/x-mulaw", sampleRate: 8000 } } }));
+for (let i = 0; i < 100 && !turnCalls.some((turn) => turn.greeting === true); i++) await new Promise((resolve) => setTimeout(resolve, 10));
+assert.ok(turnCalls.some((turn) => turn.greeting === true), `agent greeting turn was not requested after WebSocket start; calls: ${JSON.stringify(turnCalls.map(({ greeting, preload }) => ({ greeting, preload }))) }; logs: ${logs}`);
 function sendMedia(payload) { socket.send(JSON.stringify({ sequenceNumber: sequenceNumber++, streamId: "sim-stream-1", event: "media", media: { track: "inbound", timestamp: String(timestamp), chunk: mediaChunk++, payload } })); timestamp += 20; }
 
+const silence = Buffer.alloc(160, 0xff).toString("base64");
+const naturalPauseFrame = Math.floor((muLaw.length / 2) / 160) * 160;
+let checkedNaturalPause = false;
 for (let i = 0; i < muLaw.length; i += 160) {
   sendMedia(Buffer.from(muLaw.slice(i, i + 160)).toString("base64"));
+  if (i === naturalPauseFrame) {
+    const callerTurnsBeforePause = turnCalls.filter((turn) => typeof turn.audio === "string").length;
+    for (let pause = 0; pause < 22; pause++) sendMedia(silence);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    assert.equal(turnCalls.filter((turn) => typeof turn.audio === "string").length, callerTurnsBeforePause, "440 ms speech pause prematurely split a caller turn");
+    checkedNaturalPause = true;
+  }
   await new Promise((resolve) => setTimeout(resolve, 1));
 }
-const silence = Buffer.alloc(160, 0xff).toString("base64");
+assert.ok(checkedNaturalPause, "natural pause check was not exercised");
 for (let i = 0; i < 45; i++) {
   sendMedia(silence);
   await new Promise((resolve) => setTimeout(resolve, 1));
 }
-for (let i = 0; i < 150 && !observed.some((message) => message.event === "playAudio"); i++) await new Promise((resolve) => setTimeout(resolve, 100));
+for (let i = 0; i < 150 && (!turnCalls.some((turn) => turn.greeting === true) || !observed.some((message) => message.event === "playAudio")); i++) await new Promise((resolve) => setTimeout(resolve, 100));
 assert.ok(turnCalls.some((turn) => turn.greeting === true), "agent greeting turn was not requested");
 assert.ok(turnCalls.some((turn) => typeof turn.audio === "string"), `expected one simulated caller turn; logs: ${logs}`);
 assert.ok(turnCalls.some((turn) => turn.preload === true), "agent context and TTS were not preloaded at stream start");
@@ -136,7 +148,12 @@ for (let i = 0; i < 45; i++) sendMedia(silence);
 for (let i = 0; i < 150 && observed.filter((message) => message.event === "playAudio").length <= firstPlaybackFrames; i++) await new Promise((resolve) => setTimeout(resolve, 100));
 const secondPlaybackFrames = observed.filter((message) => message.event === "playAudio").length;
 assert.ok(secondPlaybackFrames > firstPlaybackFrames, "Hindi response was not played");
-for (let i = 0; i < 18; i++) sendMedia(speechFrame);
+for (let i = 0; i < 9; i++) sendMedia(speechFrame);
+const shortTurnCountBeforePause = turnCalls.filter((turn) => typeof turn.audio === "string").length;
+for (let i = 0; i < 35; i++) sendMedia(silence);
+await new Promise((resolve) => setTimeout(resolve, 50));
+assert.equal(turnCalls.filter((turn) => typeof turn.audio === "string").length, shortTurnCountBeforePause, "700 ms pause in a slow, incomplete utterance prematurely dispatched a turn");
+for (let i = 0; i < 9; i++) sendMedia(speechFrame);
 for (let i = 0; i < 45; i++) sendMedia(silence);
 for (let i = 0; i < 150 && observed.filter((message) => message.event === "playAudio").length <= secondPlaybackFrames; i++) await new Promise((resolve) => setTimeout(resolve, 100));
 const thirdPlaybackFrames = observed.filter((message) => message.event === "playAudio").length;
@@ -148,6 +165,13 @@ assert.ok(observed.filter((message) => message.event === "playAudio").length > t
 for (let i = 0; i < 8; i++) sendMedia(speechFrame);
 for (let i = 0; i < 20 && !observed.some((message) => message.event === "clearAudio"); i++) await new Promise((resolve) => setTimeout(resolve, 20));
 assert.ok(observed.some((message) => message.event === "clearAudio"), "barge-in did not clear queued playback");
+const firstInterruptClearCount = observed.filter((message) => message.event === "clearAudio").length;
+for (let i = 0; i < 45; i++) sendMedia(silence);
+for (let i = 0; i < 150 && observed.filter((message) => message.event === "playAudio").length <= thirdPlaybackFrames; i++) await new Promise((resolve) => setTimeout(resolve, 100));
+assert.ok(observed.filter((message) => message.event === "playAudio").length > thirdPlaybackFrames, "response after first interruption was not played");
+for (let i = 0; i < 8; i++) sendMedia(speechFrame);
+for (let i = 0; i < 20 && observed.filter((message) => message.event === "clearAudio").length <= firstInterruptClearCount; i++) await new Promise((resolve) => setTimeout(resolve, 20));
+assert.ok(observed.filter((message) => message.event === "clearAudio").length > firstInterruptClearCount, "repeated interruption did not clear the new playback");
 socket.close();
 for (let i = 0; i < 30 && !mediaEvents.some((event) => event.eventType === "media_diagnostics" && event.details?.reason === "websocket_closed"); i++) await new Promise((resolve) => setTimeout(resolve, 50));
 for (let i = 0; i < 60 && !recordedAudio; i++) await new Promise((resolve) => setTimeout(resolve, 50));
@@ -165,7 +189,7 @@ assert.ok(finalDiagnostics?.speechFrames > 0, "VAD did not detect the attenuated
 assert.ok(finalDiagnostics?.speechDuringPlaybackFrames > 0, "caller audio was not processed during AI playback");
 assert.ok(finalDiagnostics?.dispatchedTurns >= 2, "caller audio after playback did not dispatch a second turn");
 const endpointThresholds = mediaEvents.filter((event) => event.eventType === "media_diagnostics" && event.details?.reason === "stt_dispatched").map((event) => event.details?.lastEndpointThresholdMs);
-assert.ok(endpointThresholds.includes(350), `long clean speech did not use the fast endpoint threshold: ${endpointThresholds}`);
+assert.ok(endpointThresholds.includes(550), `long clean speech did not use the safer adaptive endpoint threshold: ${endpointThresholds}`);
 assert.ok(endpointThresholds.includes(850), `short speech did not use the conservative endpoint threshold: ${endpointThresholds}`);
 assert.ok(endpointThresholds.includes(600), `medium-length speech did not use the base endpoint threshold: ${endpointThresholds}`);
 assert.ok(finalDiagnostics?.sequenceGaps === 0 && finalDiagnostics?.chunkGaps === 0, "media sequence or chunk gaps were reported");

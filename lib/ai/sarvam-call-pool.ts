@@ -45,14 +45,20 @@ export async function acquireSarvamCall(config: Config, onAudio: (audio: Buffer)
   active.session.setAudioHandler(onAudio);
   active.session.setAbortSignal(signal);
   let released = false;
+  let turnFinished = false;
   return {
     sendText(text: string) { active.session.sendText(text); },
-    flush() { return active.session.flush(); },
+    async flush() {
+      try { await active.session.flush(); }
+      finally { turnFinished = true; }
+    },
     close() {
       if (released) return;
       released = true;
       active.session.setAbortSignal(undefined);
-      if (signal.aborted || !active.session.isOpen) discard(config.callId, active);
+      // Provider audio has no turn identifier. Retire the socket after final
+      // so delayed frames cannot reach the next turn's audio handler.
+      if (turnFinished || signal.aborted || !active.session.isOpen) discard(config.callId, active);
       else { active.session.setAudioHandler(() => undefined); active.busy = false; active.lastUsed = Date.now(); }
     },
   };
