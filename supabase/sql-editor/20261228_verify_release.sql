@@ -2,7 +2,7 @@
 select grantee, table_name, privilege_type from information_schema.table_privileges
 where table_schema='public' and
   (grantee in ('PUBLIC','anon') or
-   (grantee='authenticated' and privilege_type in ('TRUNCATE','REFERENCES','TRIGGER')));
+   (grantee='authenticated' and privilege_type in ('TRUNCATE','REFERENCES','TRIGGER','MAINTAIN')));
 select c.relname from pg_class c join pg_namespace n on n.oid=c.relnamespace
 where n.nspname='public' and c.relkind in ('r','p') and not c.relrowsecurity;
 select tgname from pg_trigger where tgrelid='auth.users'::regclass

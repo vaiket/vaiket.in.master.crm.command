@@ -1,10 +1,11 @@
 # Manual Voice Engine release
 
-Critical blockers before public traffic or calls: apply and verify the SQL below;
-disable Supabase public signup; revoke the historically exposed Tigris keys and
-install new scoped credentials; verify a current database + recordings backup by
-restoring to an isolated target. Existing audit reports live schema drift and broad
-privileges. This release prepares fixes; it does not establish live remediation.
+The existing Supabase project's release reconciliation and access correction
+have been applied and verified. Remaining blockers before public traffic or calls:
+disable Supabase public signup; review platform-owned future default grants;
+revoke the historically exposed Tigris keys and install new scoped credentials;
+complete recording-object recovery verification and export an independently
+recoverable off-machine database backup. Auth/CRM recovery was tested locally.
 Keep calls and AI spending disabled until these checks and one manual acceptance
 test pass. External alert delivery and real provider/call behavior remain unverified.
 
@@ -12,12 +13,14 @@ test pass. External alert delivery and real provider/call behavior remain unveri
 
 Use the intended project's SQL Editor as `postgres`. First rehearse against an
 isolated restore. Preserve all rows. Do not run a reset or blindly mark migrations.
+Steps 1–3 below are already complete for the existing project; retain them as the
+reconciliation procedure for a separately reviewed target.
 
 1. Confirm baseline migrations through `202612250001_business_profile_actions.sql`
    match the restored schema. For a NEW empty project only, apply all files under
    `supabase/migrations` in filename order instead of the reconciliation bundle.
 2. Execute `supabase/sql-editor/20261228_voice_release.sql` as ONE script. It is an
-   atomic forward reconciliation of 202612270001–012 then 202612280001, with
+   atomic forward reconciliation of 202612270001–012 then 202612280001–002, with
    repeatable policy/table creation, restrictive retention FKs, service-only RPCs,
    callback receipts, AI budgets disabled, and unsafe grants revoked. Orphan/FK,
    baseline, RLS, or incompatible-definition errors roll back: stop and resolve
@@ -30,6 +33,24 @@ isolated restore. Preserve all rows. Do not run a reset or blindly mark migratio
    Set Site URL to your CRM URL; allow only its login redirects. Verify admin
    employee provisioning, two-agent isolation, and revoked-session denial on the
    isolated restore. SQL alone does not change the Auth signup setting.
+
+The approved live reconciliation and access correction completed on 2026-12-28.
+All 65 pre-existing Auth/CRM tables retained identical row counts and content
+fingerprints. The new forward correction also removes PostgreSQL MAINTAIN
+privileges and closes remaining cross-agent activity/review access. Do not
+reapply older migration files over the reconciled schema.
+
+Remaining operator actions: disable public signup in the Supabase Dashboard;
+complete a real sign-in; review ownership of 11 historical conversations,
+2 calls and 2 recordings hidden from the current agent by assignment policies.
+No records were deleted or reassigned. The sole existing profile remains an
+agent, with access to all 39 assigned leads and 32 businesses; no admin was
+automatically created or promoted. Supabase-owned future default grants require
+platform-owner access: see `supabase/sql-editor/20261228_platform_defaults_manual.sql`.
+The fresh encrypted local recovery archive and DPAPI-wrapped key are in
+`.runtime/release-recovery-20261228`; the DPAPI key requires the original Windows
+user profile. Rewrap the archive using an independently held recovery key before
+moving it off-machine. Recording-object backup/restore remains unverified.
 
 Optional `psql` equivalent (configure PGHOST/PGPORT/PGUSER/PGDATABASE and protected
 `.pgpass`; use the direct/session endpoint, SSL required):

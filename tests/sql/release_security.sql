@@ -6,6 +6,7 @@ do $$ declare t record; begin
     if has_table_privilege('anon',t.oid,'SELECT')
       or has_table_privilege('authenticated',t.oid,'TRUNCATE')
       or has_table_privilege('authenticated',t.oid,'TRIGGER')
+      or has_table_privilege('authenticated',t.oid,'MAINTAIN')
       or has_table_privilege('authenticated',t.oid,'REFERENCES') then
       raise exception 'Unsafe grant on %',t.relname;
     end if;
