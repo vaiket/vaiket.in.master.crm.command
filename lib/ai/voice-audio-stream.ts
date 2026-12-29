@@ -83,17 +83,21 @@ export async function createVoiceAudioStream<T>(options: {
 
   const body = new ReadableStream<Uint8Array>({
     start(value) { controller = value; },
-    pull(value) {
-      const chunk = audioQueue.shift();
-      if (chunk) {
-        audioQueueBytes -= chunk.byteLength;
-        queueMetrics.audioBytes = Math.max(0, queueMetrics.audioBytes - chunk.byteLength);
-        queueMetrics.deliveredAudioBytes += chunk.byteLength;
-        value.enqueue(chunk);
-        return;
+    async pull(value) {
+      while (!streamClosed) {
+        const chunk = audioQueue.shift();
+        if (chunk) {
+          audioQueueBytes -= chunk.byteLength;
+          queueMetrics.audioBytes = Math.max(0, queueMetrics.audioBytes - chunk.byteLength);
+          queueMetrics.deliveredAudioBytes += chunk.byteLength;
+          value.enqueue(chunk);
+          closeIfDrained();
+          return;
+        }
+        if (sourceFinished) { closeIfDrained(); return; }
+        await new Promise<void>(resolve => { wakeStreamReader.current = resolve; });
+        wakeStreamReader.current = null;
       }
-      if (sourceFinished) { closeIfDrained(); return; }
-      return new Promise<void>(resolve => { wakeStreamReader.current = resolve; });
     },
     cancel() {
       streamClosed = true;
@@ -108,7 +112,7 @@ export async function createVoiceAudioStream<T>(options: {
   const fail = (error: unknown, stage: "llm" | "tts" | "stream" = "stream") => {
     if (streamClosed) return;
     queueMetrics.failedStreams++;
-    if (firstAudioSeen) options.onFailure?.(error, stage);
+    options.onFailure?.(error, stage);
     const failure = error instanceof Error ? error : new Error("Voice stream failed.");
     streamClosed = true;
     sourceFinished = true;
@@ -205,7 +209,7 @@ export async function createVoiceAudioStream<T>(options: {
       wakeTextWorker.current?.();
       return answer;
     }).catch(async error => {
-      if (generatedText.trim()) await options.onLlmPartial?.(generatedText.trim()).catch(() => undefined);
+      if (!aborter.signal.aborted && generatedText.trim()) await options.onLlmPartial?.(generatedText.trim()).catch(() => undefined);
       fail(error, "llm");
       throw error;
     });
@@ -238,7 +242,7 @@ export async function createVoiceAudioStream<T>(options: {
       closeIfDrained();
       wakeStreamReader.current?.();
       return answer;
-    } catch (error) { fail(error); throw error; }
+    } catch (error) { fail(error, error instanceof ProviderError && error.provider === "sarvam" ? "tts" : "stream"); throw error; }
     finally {
       closeSession();
       options.signal?.removeEventListener("abort", abortFromCaller);

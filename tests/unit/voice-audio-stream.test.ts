@@ -145,3 +145,75 @@ test("an empty Sarvam response reports a precise TTS failure", async () => {
     runLlm: async onDelta => { onDelta("A complete phrase. "); return "done"; },
   }), (error: unknown) => error instanceof ProviderError && error.provider === "sarvam" && error.code === "tts_empty_audio");
 });
+
+test("a live reader finishes after the final asynchronous TTS chunk", async () => {
+  const aborter = new AbortController();
+  const before = voiceAudioQueueSnapshot();
+  const stream = await createVoiceAudioStream({
+    signal: aborter.signal,
+    openTts: async onAudio => ({ sendText() {}, async flush() {
+      onAudio(Buffer.alloc(160, 0x55));
+      await pause(15);
+    }, close() {} }),
+    runLlm: async onDelta => { onDelta("A complete phrase. "); return "done"; },
+  });
+  const reader = stream.body.getReader();
+  const readAll = (async () => { let bytes = 0; while (true) { const next = await reader.read(); if (next.done) return bytes; bytes += next.value.length; } })();
+  const outcome = await Promise.race([readAll, pause(100).then(() => "timeout" as const)]);
+  if (outcome === "timeout") aborter.abort();
+  assert.equal(outcome, 160, "the stream did not close after its final delivered chunk");
+  await stream.completion;
+  assert.equal(voiceAudioQueueSnapshot().deliveredAudioBytes - before.deliveredAudioBytes, 160);
+  reader.releaseLock();
+});
+
+test("a pending reader receives later audio chunks and the stream closes", async () => {
+  const before = voiceAudioQueueSnapshot();
+  const stream = await createVoiceAudioStream({
+    openTts: async onAudio => ({
+      sendText() {},
+      async flush() { await pause(15); onAudio(Buffer.alloc(160, 0x55)); },
+      close() {},
+    }),
+    runLlm: async onDelta => {
+      onDelta("Hello, this is the first phrase. ");
+      await pause(40);
+      onDelta("और यह दूसरा जवाब है।");
+      return "done";
+    },
+  });
+  const reader = stream.body.getReader();
+  const received: number[] = [];
+  const drain = (async () => {
+    while (true) {
+      const next = await reader.read();
+      if (next.done) return;
+      received.push(next.value.byteLength);
+    }
+  })();
+  const outcome = await Promise.race([drain.then(() => "complete"), pause(300).then(() => "timeout")]);
+  if (outcome === "timeout") stream.cancel();
+  assert.equal(outcome, "complete");
+  await stream.completion;
+  assert.deepEqual(received, [160, 160]);
+  assert.equal(voiceAudioQueueSnapshot().deliveredAudioBytes - before.deliveredAudioBytes, 320);
+  reader.releaseLock();
+});
+
+test("a pre-audio TTS failure is identified without spooling cancelled LLM text", async () => {
+  const failures: string[] = [];
+  let partials = 0;
+  await assert.rejects(createVoiceAudioStream({
+    openTts: async () => { await pause(5); throw new ProviderError("sarvam", "ws_send_failed", "Synthetic WebSocket failure.", 503); },
+    runLlm: async (onDelta, signal) => {
+      onDelta("A partial phrase from the cancelled first attempt. ");
+      await new Promise<void>((_resolve, reject) => signal.addEventListener("abort", () => reject(new Error("cancelled")), { once: true }));
+      return "unreachable";
+    },
+    onFailure: (_error, stage) => failures.push(stage),
+    onLlmPartial: async () => { partials++; },
+  }), (error: unknown) => error instanceof ProviderError && error.code === "ws_send_failed");
+  await pause(0);
+  assert.ok(failures.includes("tts"));
+  assert.equal(partials, 0);
+});

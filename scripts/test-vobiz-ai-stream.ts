@@ -4,6 +4,7 @@ import { WebSocketServer } from "ws";
 import { SarvamLiveTtsSession } from "../lib/ai/sarvam-live-tts";
 import { ProviderError } from "../lib/ai/provider-error";
 import { acquireSarvamCall, closeSarvamCall } from "../lib/ai/sarvam-call-pool";
+import { createVoiceAudioStream, voiceAudioQueueSnapshot } from "../lib/ai/voice-audio-stream";
 
 process.env.SARVAM_API_KEY = "offline-protocol-test-key";
 async function main() {
@@ -86,8 +87,54 @@ await new Promise(resolve => setTimeout(resolve, 10));
 assert.throws(() => rejectedConfig.sendText("Synthetic greeting."),
   (error: unknown) => error instanceof ProviderError && error.code === "ws_provider_422");
 rejectedConfig.close();
+const languages = ["Hindi", "English", "Hinglish", "Hindi", "English"] as const;
+const phrases = [
+  "नमस्ते, आपकी seller profile तैयार है। ",
+  "Hello, your seller profile is ready. ",
+  "Seller profile ready hai, aage badhein. ",
+  "कृपया अगला कदम बताइए। ",
+  "Please confirm the next step. ",
+];
+const beforePipeline = voiceAudioQueueSnapshot();
+const delivered: number[] = [];
+for (let index = 0; index < languages.length; index++) {
+  const aborter = new AbortController();
+  const stream = await createVoiceAudioStream({
+    signal: aborter.signal,
+    openTts: (onAudio, signal) => acquireSarvamCall({ ...pooledConfig, callId: "synthetic-integrated-call",
+      languageCode: languages[index] === "English" ? "en-IN" : "hi-IN" }, onAudio, signal),
+    runLlm: async (onDelta, signal) => {
+      onDelta(phrases[index]);
+      await new Promise<void>((resolve, reject) => {
+        const timer = setTimeout(resolve, 30);
+        signal.addEventListener("abort", () => { clearTimeout(timer); reject(new Error("interrupted")); }, { once: true });
+      });
+      onDelta(languages[index] === "English" ? "The next step is listing. " : "अगला कदम listing है। ");
+      return "complete";
+    },
+  });
+  const reader = stream.body.getReader();
+  const first = await reader.read();
+  assert.ok(first.value?.byteLength && first.value.some(byte => byte !== 0xff), `${languages[index]} produced no audio`);
+  let bytes = first.value.byteLength;
+  if (index === 2) {
+    await reader.cancel();
+    await assert.rejects(stream.completion);
+  } else {
+    while (true) { const next = await reader.read(); if (next.done) break; bytes += next.value.byteLength; }
+    await stream.completion;
+    assert.ok(bytes >= 3, `${languages[index]} delivered no complete audio frame`);
+  }
+  delivered.push(bytes);
+  reader.releaseLock();
+}
+closeSarvamCall("synthetic-integrated-call");
+const afterPipeline = voiceAudioQueueSnapshot();
+assert.equal(afterPipeline.activeStreams, beforePipeline.activeStreams);
+assert.ok(afterPipeline.producedAudioBytes - beforePipeline.producedAudioBytes >= delivered.reduce((sum, bytes) => sum + bytes, 0));
+assert.ok(afterPipeline.deliveredAudioBytes - beforePipeline.deliveredAudioBytes >= delivered.reduce((sum, bytes) => sum + bytes, 0));
 await new Promise((resolve) => server.close(resolve));
-console.log(JSON.stringify({ result: "passed", network: "local fake Sarvam WebSocket", audioCodec: "mulaw", sampleRate: 8000, textChunks: 1, audioChunks: audio.length, isolatedTurns: 2, lateAudioCrossTurn: false, disconnectRecovery: "active turn rejected and socket discarded" }));
+console.log(JSON.stringify({ result: "passed", network: "local fake Sarvam WebSocket", audioCodec: "mulaw", sampleRate: 8000, textChunks: 1, audioChunks: audio.length, isolatedTurns: 2, lateAudioCrossTurn: false, disconnectRecovery: "active turn rejected and socket discarded", integratedLanguages: languages, integratedAudioBytes: delivered, interruptedTurn: 3 }));
 }
 
 main().catch((error: unknown) => {

@@ -1,7 +1,7 @@
 import { recordUsage, ProviderError } from "./providers";
 import { reserveAiBudget, sarvamCostUsd, settleAiBudget } from "./budget";
 
-export type TtsRequest = { text: string; languageCode?: string; speaker?: string; sampleRate?: number; pace?: number; model?: "bulbul:v4-flash" | "bulbul:v3"; codec?: string; deferUsage?: boolean };
+export type TtsRequest = { text: string; languageCode?: string; speaker?: string; sampleRate?: number; pace?: number; model?: "bulbul:v4-flash" | "bulbul:v3"; codec?: string; deferUsage?: boolean; signal?: AbortSignal };
 export type TtsResult = { audioContent: string; contentType: string; latencyMs: number; provider: "sarvam"; model: string; speaker: string; languageCode: string; sampleRate: number; codec: string; characters: number; durationSeconds: number | null; requestId: string | null };
 export type TtsStreamResult = { body: ReadableStream<Uint8Array>; contentType: string; latencyMs: number; model: string; speaker: string; languageCode: string; sampleRate: number; codec: string; characters: number; requestId: string | null };
 
@@ -66,7 +66,7 @@ export class SarvamTtsProvider implements TtsProvider {
     const reservation = await reserveAiBudget("sarvam", "text_to_speech_stream", sarvamCostUsd(text.length, model) * 1.5);
     let succeeded = false;
     try {
-    const response = await fetch("https://api.sarvam.ai/text-to-speech/stream", { method: "POST", headers: { "api-subscription-key": requiredSarvamKey(), "Content-Type": "application/json" }, body: JSON.stringify({ text, language_code: languageCode, model, speaker, speech_sample_rate: sampleRate, output_audio_codec: codec, pace, temperature: 0.6 }), cache: "no-store" });
+    const response = await fetch("https://api.sarvam.ai/text-to-speech/stream", { method: "POST", headers: { "api-subscription-key": requiredSarvamKey(), "Content-Type": "application/json" }, body: JSON.stringify({ text, language_code: languageCode, model, speaker, speech_sample_rate: sampleRate, output_audio_codec: codec, pace, temperature: 0.6 }), cache: "no-store", signal: request.signal });
     const latencyMs = Date.now() - started;
     if (!response.ok || !response.body) {
       const data = await response.json().catch(() => ({})) as { error?: { code?: string; message?: string } };

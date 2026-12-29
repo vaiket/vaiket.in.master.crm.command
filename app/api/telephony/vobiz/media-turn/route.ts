@@ -14,6 +14,7 @@ import { deliverVoiceTurns, enqueueVoiceTurn, stableVoiceTurnId, voiceTurnSpoolS
 import { voiceNowMs, voiceTraceDurations, type VoiceTrace } from "../../../../../lib/telephony/voice-trace";
 import { voiceAudioQueueSnapshot } from "../../../../../lib/ai/voice-audio-stream";
 import { voiceFailure, voiceStageEvent } from "../../../../../lib/ai/voice-diagnostics";
+import { ProviderError } from "../../../../../lib/ai/provider-error";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -194,6 +195,31 @@ async function streamLlmReply(input: {
   const reservation = await reserveAiBudget("sarvam", "text_to_speech_stream", sarvamCostUsd(2500, model) * 1.5);
   const streamStarted = Date.now();
   let assistantQueued = false;
+  let ttsFailedBeforeAudio = false;
+  let wsAudioReady = false;
+  let completedAnswer: Awaited<ReturnType<typeof respondWithGroq>> | null = null;
+  let assistantPersistence: Promise<void> | null = null;
+  const persistAnswer = (answer: Awaited<ReturnType<typeof respondWithGroq>>, provider: string) => {
+    if (assistantPersistence) return assistantPersistence;
+    assistantPersistence = (async () => {
+      const responseText = answer.text.trim();
+      if (!responseText) throw new Error("The AI returned an empty response.");
+      await enqueueVoiceTurn({ id: stableVoiceTurnId(turnId, "assistant"), kind: "assistant", callId, conversationId,
+        text: agent.capture_transcript === false ? "" : responseText, captureTranscript: agent.capture_transcript !== false, provider,
+        latency: { totalMs: Date.now() - routeStarted, agentLoadMs, llmMs: answer.latencyMs,
+          ttsMs: null, contextLoadMs,
+          firstTtsPhraseMs: trace.firstTtsPhrase ? trace.firstTtsPhrase - (trace.endOfTurn ?? trace.sttRequest) : null,
+          firstAudioByteMs: trace.firstAudio ? trace.firstAudio - (trace.endOfTurn ?? trace.sttRequest) : null,
+          ...voiceTraceDurations(trace) }, trace,
+        cost: { sttSeconds, sttUsd: sttCostUsd, llmUsd: answer.costUsd, sarvamInr: sarvamCostInr(responseText.length, model),
+          promptTokens: answer.usage?.prompt_tokens ?? 0, completionTokens: answer.usage?.completion_tokens ?? 0, ttsCharacters: responseText.length } });
+      assistantQueued = true;
+      rememberMessages(conversationId, [{ sender: "ai", content: responseText }]);
+      scheduleTurnDelivery();
+      logVoiceStage(turnId, "transcript_spool", "completed", routeStarted);
+    })();
+    return assistantPersistence;
+  };
   let audio: Awaited<ReturnType<typeof createVoiceAudioStream<Awaited<ReturnType<typeof respondWithGroq>>>>>;
   try {
     audio = await createVoiceAudioStream({
@@ -201,37 +227,31 @@ async function streamLlmReply(input: {
       openTts: async (onAudio, ttsSignal) => {
         const started = Date.now();
         logVoiceStage(turnId, "tts_connect", "started", started);
-        const session = await acquireSarvamCall({ callId, model,
-          languageCode: languageCodeFor(agent.language), speaker: resolveSarvamSpeaker(model, agent.voice_name || agent.voice || undefined),
-        }, onAudio, ttsSignal);
-        logVoiceStage(turnId, "tts_connect", "completed", started);
-        return session;
+        try {
+          const session = await acquireSarvamCall({ callId, model,
+            languageCode: languageCodeFor(agent.language), speaker: resolveSarvamSpeaker(model, agent.voice_name || agent.voice || undefined),
+          }, onAudio, ttsSignal);
+          logVoiceStage(turnId, "tts_connect", "completed", started);
+          return session;
+        } catch (error) { logVoiceStage(turnId, "tts_connect", "failed", started); throw error; }
       },
       runLlm: (onDelta, llmSignal) => respondWithGroq(messages, "openai/gpt-oss-20b", { deferUsage: true, maxAttempts: aiRetryAttempts,
         onDelta, signal: llmSignal, onRequest: () => { trace.llmRequest = voiceNowMs(); logVoiceStage(turnId, "llm_request", "started", routeStarted); },
         onFirstToken: () => { if (!trace.llmFirstToken) trace.llmFirstToken = voiceNowMs(); logVoiceStage(turnId, "llm_first_token", "completed", routeStarted); } }),
       onTrace: stage => { if (stage === "first_tts_phrase") trace.firstTtsPhrase = voiceNowMs(); else trace.firstAudio = voiceNowMs(); logVoiceStage(turnId, stage, "completed", routeStarted); },
-      onFailure: (error, stage) => console.error(JSON.stringify({ level: "error", event: "vobiz_audio_stream_failed", turnId, ...voiceFailure(error, stage) })),
+      onFailure: (error, stage) => {
+        if (stage === "tts" && !trace.firstAudio) ttsFailedBeforeAudio = true;
+        console.error(JSON.stringify({ level: "error", event: "vobiz_audio_stream_failed", turnId, ...voiceFailure(error, stage) }));
+      },
       onLlmComplete: async answer => {
         const responseText = answer.text.trim();
         if (!responseText) throw new Error("The AI returned an empty response.");
+        completedAnswer = answer;
         logVoiceStage(turnId, "llm_response", "completed", routeStarted, { responseCharacters: responseText.length });
-        await enqueueVoiceTurn({ id: stableVoiceTurnId(turnId, "assistant"), kind: "assistant", callId, conversationId,
-          text: agent.capture_transcript === false ? "" : responseText, captureTranscript: agent.capture_transcript !== false, provider: "groq-gpt-oss-20b-sarvam-ws",
-          latency: { totalMs: Date.now() - routeStarted, agentLoadMs, llmMs: answer.latencyMs,
-            ttsMs: null, contextLoadMs,
-            firstTtsPhraseMs: trace.firstTtsPhrase ? trace.firstTtsPhrase - (trace.endOfTurn ?? trace.sttRequest) : null,
-            firstAudioByteMs: trace.firstAudio ? trace.firstAudio - (trace.endOfTurn ?? trace.sttRequest) : null,
-            ...voiceTraceDurations(trace) }, trace,
-          cost: { sttSeconds, sttUsd: sttCostUsd, llmUsd: answer.costUsd, sarvamInr: sarvamCostInr(responseText.length, model),
-            promptTokens: answer.usage?.prompt_tokens ?? 0, completionTokens: answer.usage?.completion_tokens ?? 0, ttsCharacters: responseText.length } });
-        assistantQueued = true;
-        rememberMessages(conversationId, [{ sender: "ai", content: responseText }]);
-        scheduleTurnDelivery();
-        logVoiceStage(turnId, "transcript_spool", "completed", routeStarted);
+        if (wsAudioReady && !ttsFailedBeforeAudio) await persistAnswer(answer, "groq-gpt-oss-20b-sarvam-ws");
       },
       onLlmPartial: async partial => {
-        if (assistantQueued || agent.capture_transcript === false) return;
+        if (ttsFailedBeforeAudio || assistantQueued || agent.capture_transcript === false) return;
         await enqueueVoiceTurn({ id: stableVoiceTurnId(turnId, "assistant"), kind: "assistant", callId, conversationId,
           text: partial, captureTranscript: true, provider: "groq-gpt-oss-20b-sarvam-ws-partial" });
         assistantQueued = true;
@@ -240,9 +260,55 @@ async function streamLlmReply(input: {
     });
   } catch (error) {
     await settleAiBudget(reservation, 0, false);
-    throw error;
+    const policyFailure = error instanceof ProviderError && (error.code.startsWith("ai_budget_") || error.code === "ai_spending_disabled");
+    if (!ttsFailedBeforeAudio || trace.firstAudio || signal.aborted || policyFailure) throw error;
+    logVoiceStage(turnId, "tts_http_fallback", "started", Date.now());
+    const answer = completedAnswer ?? await respondWithGroq(messages, "openai/gpt-oss-20b", { deferUsage: true, maxAttempts: 1, signal,
+      onRequest: () => logVoiceStage(turnId, "llm_fallback_request", "started", routeStarted) });
+    const responseText = answer.text.trim();
+    if (!completedAnswer) logVoiceStage(turnId, "llm_fallback_response", "completed", routeStarted, { responseCharacters: responseText.length });
+    if (!responseText || responseText.length > 2500) throw new ProviderError("sarvam", "tts_fallback_text_limit", "HTTP fallback text is outside the supported length.", 503);
+    if (signal.aborted) throw new ProviderError("sarvam", "tts_cancelled", "Voice turn was cancelled.", 499);
+    const tts = await getTtsProvider().stream({ text: responseText, languageCode: languageCodeFor(agent.language),
+      speaker: agent.voice_name || agent.voice || undefined, sampleRate: 8000, model, codec: "mulaw", deferUsage: true, signal });
+    const reader = tts.body.getReader();
+    let first: ReadableStreamReadResult<Uint8Array>;
+    try { first = await reader.read(); }
+    catch (failure) { await reader.cancel().catch(() => undefined); throw failure; }
+    if (first.done || !first.value?.byteLength) {
+      await reader.cancel().catch(() => undefined);
+      throw new ProviderError("sarvam", "tts_empty_audio", "HTTP fallback produced no audio.", 503);
+    }
+    if (signal.aborted) { await reader.cancel().catch(() => undefined); throw new ProviderError("sarvam", "tts_cancelled", "Voice turn was cancelled.", 499); }
+    trace.firstAudio = voiceNowMs();
+    logVoiceStage(turnId, "tts_http_fallback", "completed", routeStarted, { firstAudioBytes: first.value.byteLength });
+    try { await persistAnswer(answer, "groq-gpt-oss-20b-sarvam-http-fallback"); await customerPersistence; scheduleTurnDelivery(); }
+    catch (failure) { await reader.cancel().catch(() => undefined); throw failure; }
+    let firstChunk: Uint8Array | null = first.value;
+    let deliveredBytes = 0;
+    const body = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        try {
+          if (firstChunk) { deliveredBytes += firstChunk.byteLength; controller.enqueue(firstChunk); firstChunk = null; return; }
+          const chunk = await reader.read();
+          if (chunk.done) { controller.close(); reader.releaseLock(); logVoiceStage(turnId, "tts_http_fallback_delivery", "completed", routeStarted, { deliveredAudioBytes: deliveredBytes }); }
+          else { deliveredBytes += chunk.value.byteLength; controller.enqueue(chunk.value); }
+        } catch (failure) { logVoiceStage(turnId, "tts_http_fallback_delivery", "failed", routeStarted, { deliveredAudioBytes: deliveredBytes }); controller.error(failure); }
+      },
+      async cancel() { await reader.cancel().catch(() => undefined); logVoiceStage(turnId, "tts_http_fallback_delivery", "completed", routeStarted, { deliveredAudioBytes: deliveredBytes }); },
+    }, new ByteLengthQueuingStrategy({ highWaterMark: 0 }));
+    return new Response(body, { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store",
+      "x-vobiz-audio-codec": "mulaw", "x-vobiz-sample-rate": "8000",
+      "x-vobiz-allow-interruptions": String(agent.allow_interruptions !== false),
+      "x-vobiz-latency": Buffer.from(JSON.stringify({ totalMs: Date.now() - routeStarted, agentLoadMs,
+        llmMs: answer.latencyMs, ttsMs: tts.latencyMs, contextLoadMs, ...voiceTraceDurations(trace), trace, streaming: 1, fallback: 1 })).toString("base64url") } });
   }
-  try { await customerPersistence; scheduleTurnDelivery(); }
+  wsAudioReady = true;
+  try {
+    if (completedAnswer) await persistAnswer(completedAnswer, "groq-gpt-oss-20b-sarvam-ws");
+    await customerPersistence;
+    scheduleTurnDelivery();
+  }
   catch (error) { audio.cancel(); await settleAiBudget(reservation, 0, false); throw error; }
   void audio.completion.then(async answer => {
     await settleAiBudget(reservation, sarvamCostUsd(answer.text.length, model), true);

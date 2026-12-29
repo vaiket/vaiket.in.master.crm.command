@@ -46,11 +46,14 @@ export class SarvamLiveTtsSession {
     if (!key) throw ttsError("missing_credentials");
     const model = options.model;
     const url = options.url ?? `wss://api.sarvam.ai/text-to-speech/ws?model=${encodeURIComponent(model)}&send_completion_event=true`;
-    const socket = new WebSocket(url, {
-      headers: { "Api-Subscription-Key": key },
-      handshakeTimeout: 10000,
-      perMessageDeflate: false,
-    });
+    let socket: WebSocket;
+    try {
+      socket = new WebSocket(url, {
+        headers: { "Api-Subscription-Key": key },
+        handshakeTimeout: 10000,
+        perMessageDeflate: false,
+      });
+    } catch { throw ttsError("ws_initialization_error"); }
     const abortConnecting = () => socket.terminate();
     options.signal?.addEventListener("abort", abortConnecting, { once: true });
     await new Promise<void>((resolve, reject) => {
@@ -67,7 +70,7 @@ export class SarvamLiveTtsSession {
     }).finally(() => options.signal?.removeEventListener("abort", abortConnecting));
     if (options.signal?.aborted) { socket.terminate(); throw ttsError("tts_cancelled", 499); }
     const session = new SarvamLiveTtsSession(socket, options.onAudio, options.signal);
-    socket.send(JSON.stringify({
+    try { socket.send(JSON.stringify({
       type: "config",
       data: {
         language_code: options.languageCode,
@@ -77,7 +80,8 @@ export class SarvamLiveTtsSession {
         min_buffer_size: 30,
         max_chunk_length: 150,
       },
-    }));
+    }), (error) => { if (error) { session.fail(ttsError("ws_send_failed")); socket.terminate(); } }); }
+    catch { socket.terminate(); throw ttsError("ws_send_failed"); }
     return session;
   }
 
