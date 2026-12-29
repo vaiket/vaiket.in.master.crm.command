@@ -34,3 +34,7 @@ alter table public.ai_agents
 alter table public.ai_agents
   add constraint ai_agents_max_call_duration_seconds_check
   check (max_call_duration_seconds between 30 and 14400);
+alter table public.ai_agents
+  alter column max_call_duration_seconds set default 14400;
+update public.ai_agents set max_call_duration_seconds=14400
+  where max_call_duration_seconds=900;

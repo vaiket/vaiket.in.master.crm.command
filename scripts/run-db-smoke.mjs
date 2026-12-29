@@ -50,9 +50,12 @@ try {
   created = true;
   await sqlFile(join("tests", "sql", "bootstrap.sql"));
   for (const file of files) {
-    if (full && file.endsWith("202612290001_normal_manual_calling.sql")) {
-      await sqlFile(join("tests", "sql", "manual_test_number_exception.sql"));
-      legacyTestBeforeNormalMigration = true;
+    if (file.endsWith("202612290001_normal_manual_calling.sql")) {
+      if (full) {
+        await sqlFile(join("tests", "sql", "manual_test_number_exception.sql"));
+        legacyTestBeforeNormalMigration = true;
+      }
+      await sqlFile(join("tests", "sql", "manual_call_duration_baseline.sql"));
     }
     if (cdrAfter004 && file.endsWith("202612280003_vobiz_cdr_reconciliation.sql")) continue;
     if (!reconcile || !file.split(/[\\/]/).at(-1).startsWith("20261227") && !file.split(/[\\/]/).at(-1).startsWith("20261228")) await sqlFile(file);

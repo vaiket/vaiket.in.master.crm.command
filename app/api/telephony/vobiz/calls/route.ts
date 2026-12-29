@@ -77,9 +77,9 @@ export async function POST(request: Request) {
   const webhook = await probeVobizAnswerEndpoint(process.env.VOBIZ_ANSWER_URL.trim());
   if (!webhook.ready) return NextResponse.json({ error: webhook.reason }, { status: 503 });
   const configuredMaxDuration = configuredInteger("VOBIZ_MAX_CALL_DURATION_SECONDS", 14_400, 30, 14_400);
-  const agentMaxDuration = Math.max(30, Math.min(14_400, Number(agent.max_call_duration_seconds ?? 900)));
-  const maxDuration = Math.min(configuredMaxDuration, Number.isFinite(agentMaxDuration) ? agentMaxDuration : 900);
-  const requestedDuration = Math.floor(Number(body.durationSeconds ?? configuredInteger("VOBIZ_DEFAULT_CALL_DURATION_SECONDS", 900, 30, 14_400)) || 900);
+  const agentMaxDuration = Math.max(30, Math.min(14_400, Number(agent.max_call_duration_seconds ?? 14_400)));
+  const maxDuration = Math.min(configuredMaxDuration, Number.isFinite(agentMaxDuration) ? agentMaxDuration : 14_400);
+  const requestedDuration = Math.floor(Number(body.durationSeconds ?? configuredInteger("VOBIZ_DEFAULT_CALL_DURATION_SECONDS", 14_400, 30, 14_400)) || 14_400);
   const durationSeconds = Math.max(30, Math.min(maxDuration, requestedDuration));
   const silenceTimeoutSeconds = Math.max(0, Math.min(900, Math.floor(Number(body.silenceTimeoutSeconds ?? configuredInteger("VOBIZ_DEFAULT_SILENCE_TIMEOUT_SECONDS", 0, 0, 900)) || 0)));
   const aiRetryAttempts = Math.max(1, Math.min(2, Math.floor(Number(body.aiRetryAttempts ?? configuredInteger("VOBIZ_AI_RETRY_ATTEMPTS", 1, 1, 2)) || 1)));
