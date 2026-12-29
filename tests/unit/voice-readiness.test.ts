@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ProviderError } from "../../lib/ai/provider-error";
 import { voiceFailure, voiceStageEvent } from "../../lib/ai/voice-diagnostics";
-import { voiceAiReadiness } from "../../lib/ai/voice-readiness";
+import { estimateVoiceAdmissionUsd, voiceAiReadiness } from "../../lib/ai/voice-readiness";
 
 const policy = { enabled: true, organization_monthly_usd: 10, actor_monthly_usd: 2,
   organization_daily_requests: 100, actor_daily_requests: 20,
@@ -33,21 +33,29 @@ test("voice preflight fails closed on configuration and budget policy", async ()
     assert.equal((await voiceAiReadiness(admin({ data: null, error: { code: "PGRST116" } }), "actor")).code, "ai_budget_unavailable");
     assert.equal((await voiceAiReadiness(admin({ data: { ...policy, enabled: false } }), "actor")).code, "ai_budget_disabled");
     assert.equal((await voiceAiReadiness(admin({ data: { ...policy, actor_monthly_usd: 0 } }), "actor")).code, "ai_budget_zero_limit");
+    assert.equal((await voiceAiReadiness(admin({ data: { ...policy, actor_monthly_usd: 0, actor_daily_requests: 0, actor_concurrency: 0 } }), "actor", { trackOnly: true })).ready, true);
     assert.equal((await voiceAiReadiness(admin({ data: { ...policy, actor_concurrency: 1 } }), "actor")).code, "ai_budget_stream_concurrency");
-    assert.equal((await voiceAiReadiness(admin({ data: { ...policy, actor_monthly_usd: 0, actor_concurrency: 0 } }), "actor", true)).code, "track_only");
     assert.equal((await voiceAiReadiness(admin({ data: policy }), "actor")).ready, true);
+    const oneTurnEstimate = estimateVoiceAdmissionUsd({ greetingCharacters: 250 });
+    assert.equal((await voiceAiReadiness(admin({ data: { ...policy, actor_monthly_usd: oneTurnEstimate / 2 } }), "actor", { greetingCharacters: 250 })).code, "ai_budget_exhausted");
     const active = { actor_id: "actor", created_at: new Date().toISOString(), expires_at: new Date(Date.now() + 60_000).toISOString(),
       state: "active", reserved_usd: 0.1, actual_usd: 0 };
     assert.equal((await voiceAiReadiness(admin({ data: policy }, [active]), "actor")).code, "ai_budget_concurrency");
-    assert.equal((await voiceAiReadiness(admin({ data: policy }, [{ ...active, state: "settled", actual_usd: 1.9 }]), "actor")).code, "ai_budget_exhausted");
+    assert.equal((await voiceAiReadiness(admin({ data: policy }, [{ ...active, state: "settled", actual_usd: 1.99 }]), "actor")).code, "ai_budget_exhausted");
     assert.equal((await voiceAiReadiness(admin({ data: policy }, [{ ...active, track_only: true, state: "settled", actual_usd: 100 }]), "actor")).ready, true);
     process.env.AI_SPENDING_KILL_SWITCH = "true";
-    assert.equal((await voiceAiReadiness(admin({ data: policy }), "actor", true)).code, "ai_spending_disabled");
+    assert.equal((await voiceAiReadiness(admin({ data: policy }), "actor")).code, "ai_spending_disabled");
   } finally {
     for (const [name, value] of Object.entries(saved)) {
       if (value === undefined) delete process.env[name]; else process.env[name] = value;
     }
   }
+});
+
+test("voice admission estimate reflects one initial turn rather than an entire maximum-size call", () => {
+  const estimate = estimateVoiceAdmissionUsd({ greetingCharacters: 250, retryAttempts: 1 });
+  assert.ok(estimate > 0 && estimate < 0.05, `expected one-turn estimate below $0.05, received $${estimate}`);
+  assert.ok(estimateVoiceAdmissionUsd({ greetingCharacters: 250, retryAttempts: 2 }) > estimate);
 });
 
 test("diagnostics include only safe stage, provider, and code", () => {

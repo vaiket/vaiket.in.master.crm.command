@@ -27,7 +27,7 @@ export async function POST(request: Request) {
     languages: Array.isArray(body.languages) ? body.languages.filter((value): value is string => typeof value === "string") : ["English"],
     greeting: typeof body.greeting === "string" ? body.greeting : "", knowledge_base: Array.isArray(body.knowledge_base) ? body.knowledge_base : [],
     conversation_rules: Array.isArray(body.conversation_rules) ? body.conversation_rules : [], conversation_goal: typeof body.conversation_goal === "string" ? body.conversation_goal : "",
-    max_call_duration_seconds: typeof body.max_call_duration_seconds === "number" ? Math.max(30, Math.min(7200, body.max_call_duration_seconds)) : 900,
+    max_call_duration_seconds: typeof body.max_call_duration_seconds === "number" ? Math.max(30, Math.min(14_400, body.max_call_duration_seconds)) : 900,
     allow_interruptions: body.allow_interruptions !== false, capture_transcript: body.capture_transcript !== false,
     llm_provider: body.llm_provider === "openai" ? "openai" : "groq",
     model: typeof body.model === "string" ? body.model : (body.llm_provider === "openai" ? "gpt-4o-mini" : (process.env.GROQ_LLM_MODEL?.trim() || "openai/gpt-oss-20b")), temperature: typeof body.temperature === "number" ? body.temperature : 0.3, updated_by: auth.userId,

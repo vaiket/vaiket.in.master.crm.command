@@ -54,8 +54,8 @@ export default function LiveCallingPage() {
   const startRequestId = useRef<string | null>(null);
   const [startUnconfirmed, setStartUnconfirmed] = useState(false);
   const [startPhase, setStartPhase] = useState("");
-  const [durationSeconds, setDurationSeconds] = useState(180);
-  const [silenceTimeoutSeconds, setSilenceTimeoutSeconds] = useState(45);
+  const [durationSeconds, setDurationSeconds] = useState(900);
+  const [silenceTimeoutSeconds, setSilenceTimeoutSeconds] = useState(0);
   const [aiRetryAttempts, setAiRetryAttempts] = useState(1);
   const [costs, setCosts] = useState<CallCosts | null>(null);
 
@@ -209,11 +209,11 @@ export default function LiveCallingPage() {
           </label>
           <div className="mb-5 grid gap-3 sm:grid-cols-3">
             <label className="block text-xs font-medium text-muted">Call duration limit (seconds)
-              <input type="number" min={30} max={7200} step={30} value={durationSeconds} onChange={(event) => setDurationSeconds(Math.max(30, Math.min(7200, Number(event.target.value) || 180)))} className="input mt-1.5" />
+              <input type="number" min={30} max={14400} step={30} value={durationSeconds} onChange={(event) => setDurationSeconds(Math.max(30, Math.min(14400, Number(event.target.value) || 900)))} className="input mt-1.5" />
             </label>
             <label className="block text-xs font-medium text-muted">End after caller silence (seconds)
               <input type="number" min={0} max={900} step={5} value={silenceTimeoutSeconds} onChange={(event) => setSilenceTimeoutSeconds(Math.max(0, Math.min(900, Number(event.target.value) || 0)))} className="input mt-1.5" />
-              <span className="mt-1 block text-[11px]">Set to 0 to disable the silence timer.</span>
+              <span className="mt-1 block text-[11px]">Set to 0 to let the call continue until a participant hangs up.</span>
             </label>
             <label className="block text-xs font-medium text-muted">AI retry policy
               <select value={aiRetryAttempts} onChange={(event) => setAiRetryAttempts(Number(event.target.value))} className="input mt-1.5">

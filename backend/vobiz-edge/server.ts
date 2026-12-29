@@ -1,10 +1,12 @@
 import http from "node:http";
 import { createHmac, randomUUID, timingSafeEqual } from "node:crypto";
+import { createReadStream } from "node:fs";
+import { Readable } from "node:stream";
 import { WebSocketServer, WebSocket } from "ws";
 import { config as loadEnv } from "dotenv";
 import { isAbsolute } from "node:path";
 import { muLawToPcm } from "../../lib/telephony/pcmu";
-import { deliverPendingRecordings, enqueueRecording } from "../../lib/telephony/recording-spool";
+import { createIncrementalRecording, deliverPendingRecordingFiles, type IncrementalRecordingWriter } from "../../lib/telephony/recording-spool";
 import { voiceNowMs, voiceTraceDurations, type VoiceTrace } from "../../lib/telephony/voice-trace";
 import { adaptiveEndpointSilenceMs } from "../../lib/telephony/adaptive-endpoint";
 import { monitorEventLoopDelay, performance } from "node:perf_hooks";
@@ -34,8 +36,7 @@ if (!recordingSpoolDir) throw new Error("VOBIZ_RECORDING_SPOOL_DIR is required i
 if (process.env.NODE_ENV === "production" && !isAbsolute(recordingSpoolDir)) throw new Error("VOBIZ_RECORDING_SPOOL_DIR must be an absolute persistent path.");
 
 type Diagnostics = { mediaFrames: number; inboundFrames: number; ignoredTrackFrames: number; missingTrackFrames: number; malformedFrames: number; decodedBytes: number; decodedPcmBytes: number; resampledFrames: number; pcmuPayloadBytes: number; pcmuSilenceBytes: number; pcmuAllSilenceFrames: number; sequenceGaps: number; chunkGaps: number; timestampGaps: number; timestampBackwards: number; firstMediaTimestampMs: number | null; lastMediaTimestampMs: number | null; lastChunk: number | null; rmsSumSquares: number; rmsFrames: number; maxRms: number; lastThresholdRms: number; lastEndpointThresholdMs: number | null; framesAboveThreshold: number; speechFrames: number; speechDuringPlaybackFrames: number; speechDuringProcessingFrames: number; speechOnsets: number; dispatchedTurns: number; noSpeechTurns: number; successfulTurns: number; playAudioChunks: number; clearAudioCount: number; checkpointCount: number; stopCommands: number; firstAudioByteMs: number | null; lastStageLatency: Record<string, number | null>; lastTurnStatus: string };
-type RecordedAudio = { offsetMs: number; pcm: Buffer };
-type Session = { callId: string; streamId: string; agentId: string; conversationId: string; direction: string; recordingConsent: boolean; silenceTimeoutSeconds: number; aiRetryAttempts: number; allowInterruptions: boolean; socket: WebSocket; generation: number; speaking: boolean; silenceMs: number; speechMs: number; speechCandidateMs: number; bargeInTriggered: boolean; utterance: Buffer[]; utteranceBytes: number; preRoll: Buffer[]; processing: boolean; turnAborter: AbortController | null; currentTurnId: string; currentTrace: VoiceTrace; lastSpeechFrameMs: number; lastEndpointMs: number; inboundPcm: RecordedAudio[]; outboundPcm: RecordedAudio[]; recordedBytes: number; closed: boolean; tracks: string[]; encoding: string; sampleRate: number; startedAt: number; lastMediaAt: number; lastPongAt: number; lifetimeTimer: NodeJS.Timeout | null; idleTimer: NodeJS.Timeout | null; heartbeatTimer: NodeJS.Timeout | null; recordingClockOffsetMs: number | null; lastDiagnosticAt: number; lastSpeechAt: number; silenceTimeoutMs: number; silenceTimer: NodeJS.Timeout | null; hangupRequested: boolean; noiseFloor: number; lastSequenceNumber: number | null; diagnostics: Diagnostics };
+type Session = { callId: string; streamId: string; agentId: string; conversationId: string; direction: string; recordingConsent: boolean; silenceTimeoutSeconds: number; aiRetryAttempts: number; allowInterruptions: boolean; socket: WebSocket; generation: number; speaking: boolean; silenceMs: number; speechMs: number; speechCandidateMs: number; bargeInTriggered: boolean; utterance: Buffer[]; utteranceBytes: number; preRoll: Buffer[]; processing: boolean; turnAborter: AbortController | null; currentTurnId: string; currentTrace: VoiceTrace; lastSpeechFrameMs: number; lastEndpointMs: number; recordingWriter: IncrementalRecordingWriter | null; recordingWriteTail: Promise<void>; recordingPendingBytes: number; recordingFailed: boolean; recordedBytes: number; closed: boolean; tracks: string[]; encoding: string; sampleRate: number; startedAt: number; lastMediaAt: number; lastPongAt: number; lifetimeTimer: NodeJS.Timeout | null; idleTimer: NodeJS.Timeout | null; heartbeatTimer: NodeJS.Timeout | null; recordingClockOffsetMs: number | null; lastDiagnosticAt: number; lastSpeechAt: number; silenceTimeoutMs: number; silenceTimer: NodeJS.Timeout | null; hangupRequested: boolean; noiseFloor: number; lastSequenceNumber: number | null; diagnostics: Diagnostics };
 const sessions = new Set<Session>();
 const pendingRecordingSaves = new Set<Promise<void>>();
 let sessionsAccepted = 0;
@@ -51,10 +52,10 @@ const loopDelay = monitorEventLoopDelay({ resolution: 20 });
 loopDelay.enable();
 let lastResourceSample = performance.now();
 let lastCpuSample = process.cpuUsage();
-const MAX_SESSIONS = Math.max(1, Math.min(50, Number(process.env.VOBIZ_MAX_CONCURRENT_SESSIONS ?? 4) || 4));
-const MAX_SESSION_MS = Math.max(60_000, Math.min(900_000, Number(process.env.VOBIZ_EDGE_MAX_SESSION_MS ?? 900_000) || 900_000));
+const MAX_SESSIONS = 1;
+const MAX_SESSION_MS = Math.max(60_000, Math.min(14_400_000, Number(process.env.VOBIZ_EDGE_MAX_SESSION_MS ?? 14_400_000) || 14_400_000));
 const IDLE_SESSION_MS = Math.max(15_000, Math.min(180_000, Number(process.env.VOBIZ_EDGE_IDLE_MS ?? 90_000) || 90_000));
-const MAX_RECORDING_PCM_BYTES = 32_000_000;
+const MAX_RECORDING_PENDING_BYTES = 8_000_000;
 const MAX_UTTERANCE_BYTES = 2_000_000;
 const MAX_SOCKET_BUFFER_BYTES = 1_000_000;
 const VAD_BASE_RMS = Math.max(100, Math.min(2000, Number(process.env.VOBIZ_VAD_RMS_THRESHOLD ?? 250) || 250));
@@ -73,7 +74,7 @@ function authorizedMedia(url: URL) {
   const conversationId = url.searchParams.get("conversationId") ?? "";
   const expires = url.searchParams.get("expires") ?? "";
   const recordingConsent = url.searchParams.get("recordingConsent") === "true";
-  const silenceTimeoutSeconds = Number(url.searchParams.get("silenceTimeoutSeconds") ?? "45");
+  const silenceTimeoutSeconds = Number(url.searchParams.get("silenceTimeoutSeconds") ?? "0");
   const aiRetryAttempts = Number(url.searchParams.get("aiRetryAttempts") ?? "1");
   const signature = url.searchParams.get("signature") ?? "";
   if (!callId || !agentId || !conversationId || !/^\d{10,}$/.test(expires) || Number(expires) < Date.now()) return null;
@@ -305,23 +306,47 @@ function maybeReportDiagnostics(session: Session) {
   reportDiagnostics(session, "live");
 }
 
+function maxSessionDurationMs(session: Session) {
+  return Math.min(MAX_SESSION_MS, session.direction === "incoming" ? 3_600_000 : 14_400_000);
+}
+
 function recordAudio(session: Session, track: "inbound" | "outbound", pcm: Buffer, providerTimestampMs?: number) {
   if (!session.recordingConsent || !pcm.length) return;
-  if (session.recordedBytes + pcm.length > MAX_RECORDING_PCM_BYTES) {
-    console.error("Vobiz recording memory limit reached; closing session.");
+  if (session.recordingFailed) return;
+  if (session.recordingPendingBytes + pcm.length > MAX_RECORDING_PENDING_BYTES) {
+    session.recordingFailed = true;
+    console.error("Vobiz incremental recording queue limit reached; closing session.");
     session.socket.terminate();
     return;
   }
-  session.recordedBytes += pcm.length;
   let timestampMs = Date.now();
   if (track === "inbound" && Number.isFinite(providerTimestampMs)) {
     if (session.recordingClockOffsetMs === null) session.recordingClockOffsetMs = Date.now() - Number(providerTimestampMs);
     timestampMs = Number(providerTimestampMs) + session.recordingClockOffsetMs;
   }
-  const frames = track === "inbound" ? session.inboundPcm : session.outboundPcm;
   const offsetMs = Math.max(0, timestampMs - session.startedAt);
-  if (offsetMs > MAX_SESSION_MS) { session.socket.terminate(); return; }
-  frames.push({ offsetMs, pcm: Buffer.from(pcm) });
+  if (offsetMs > maxSessionDurationMs(session)) {
+    session.recordingFailed = true;
+    console.error("Vobiz recording exceeded the provider session duration limit.");
+    session.socket.terminate();
+    return;
+  }
+  session.recordingPendingBytes += pcm.length;
+  session.recordingWriteTail = session.recordingWriteTail.then(async () => {
+    if (session.recordingFailed) return;
+    if (!session.recordingWriter) {
+      session.recordingWriter = await createIncrementalRecording(recordingSpoolDir, {
+        callId: session.callId, conversationId: session.conversationId,
+        direction: session.direction === "incoming" ? "incoming" : "outgoing", channels: 2,
+      }, Math.ceil(maxSessionDurationMs(session) / 1000));
+    }
+    await session.recordingWriter.write(track, offsetMs, pcm);
+    session.recordedBytes += pcm.length;
+  }).catch(() => {
+    session.recordingFailed = true;
+    console.error("Vobiz recording could not be incrementally written to the durable spool.");
+    session.socket.terminate();
+  }).finally(() => { session.recordingPendingBytes -= pcm.length; });
 }
 
 async function mediaEvent(session: Session, eventType: "media_started" | "media_diagnostics" | "barge_in" | "barge_in_during_processing" | "media_closed", details?: Record<string, unknown>) {
@@ -531,35 +556,11 @@ async function processTurn(session: Session) {
 
 async function saveRecording(session: Session) {
   if (!session.recordingConsent || session.closed === false) return;
-  if (!session.inboundPcm.length && !session.outboundPcm.length) return;
-  const allFrames = [...session.inboundPcm, ...session.outboundPcm];
-  const samples = allFrames.reduce((maximum, frame) => Math.max(maximum, Math.round(frame.offsetMs * 8) + Math.floor(frame.pcm.length / 2)), 0);
-  if (samples > 8000 * 900) { console.error("Vobiz recording exceeded the session duration limit."); return; }
-  const inbound = Buffer.alloc(samples * 2);
-  const outbound = Buffer.alloc(samples * 2);
-  const placeTrack = (frames: RecordedAudio[], track: Buffer) => {
-    for (const frame of frames) {
-      const startSample = Math.round(frame.offsetMs * 8);
-      const startByte = startSample * 2;
-      const byteCount = Math.min(frame.pcm.length, Math.max(0, track.length - startByte));
-      if (byteCount > 0) frame.pcm.copy(track, startByte, 0, byteCount);
-    }
-  };
-  placeTrack(session.inboundPcm, inbound);
-  placeTrack(session.outboundPcm, outbound);
-  const stereo = Buffer.alloc(Math.floor(samples) * 4);
-  for (let i = 0; i < samples; i++) {
-    const sampleByte = i * 2;
-    const outputByte = i * 4;
-    const customer = sampleByte + 2 <= inbound.length ? inbound.readInt16LE(sampleByte) : 0;
-    const agent = sampleByte + 2 <= outbound.length ? outbound.readInt16LE(sampleByte) : 0;
-    stereo.writeInt16LE(customer, outputByte);
-    stereo.writeInt16LE(agent, outputByte + 2);
-  }
+  await session.recordingWriteTail;
+  if (session.recordingFailed) return;
+  if (!session.recordingWriter) return;
   try {
-    await enqueueRecording(recordingSpoolDir, { callId: session.callId, conversationId: session.conversationId,
-      direction: session.direction === "incoming" ? "incoming" : "outgoing", channels: 2, audio: wavPcm16(stereo, 8000, 2) });
-    session.inboundPcm = []; session.outboundPcm = [];
+    await session.recordingWriter.finalize();
     await deliverRecordings();
   } catch { console.error("Vobiz recording could not be written to the durable spool."); }
 }
@@ -574,13 +575,15 @@ async function deliverRecordings() {
   if (deliveringRecordings) return;
   deliveringRecordings = true;
   try {
-    const result = await deliverPendingRecordings(recordingSpoolDir, async (recording) => {
+    const result = await deliverPendingRecordingFiles(recordingSpoolDir, async (recording) => {
       const response = await fetch(`${crmOrigin}/api/telephony/vobiz/recording`, {
-        method: "POST", headers: { "content-type": "application/json", "x-vobiz-edge-secret": edgeSecret },
-        body: JSON.stringify({ callId: recording.callId, conversationId: recording.conversationId,
-          direction: recording.direction, channels: recording.channels, checksumSha256: recording.checksumSha256,
-          audio: recording.audio.toString("base64") }), signal: AbortSignal.timeout(60000),
-      });
+        method: "POST", headers: { "content-type": "audio/wav", "x-vobiz-edge-secret": edgeSecret,
+          "x-vobiz-call-id": recording.callId, "x-vobiz-conversation-id": recording.conversationId,
+          "x-vobiz-direction": recording.direction, "x-vobiz-channels": String(recording.channels),
+          "x-vobiz-checksum-sha256": recording.checksumSha256, "content-length": String(recording.audioBytes) },
+        body: Readable.toWeb(createReadStream(recording.path, { start: recording.audioOffset, end: recording.audioOffset + recording.audioBytes - 1 })) as unknown as BodyInit,
+        duplex: "half", signal: AbortSignal.timeout(600_000),
+      } as RequestInit & { duplex: "half" });
       if (!response.ok) {
         const detail = await mediaTurnFailure(response);
         console.error(JSON.stringify({ level: "warn", event: "vobiz_recording_delivery_pending", status: response.status, ...detail }));
@@ -715,14 +718,14 @@ webSockets.on("connection", (socket: WebSocket, _request: http.IncomingMessage, 
   const now = Date.now();
   const session: Session = {
     ...auth, callId: auth.callId, streamId: "", socket, generation: 0, speaking: false, silenceMs: 0, speechMs: 0, speechCandidateMs: 0, bargeInTriggered: false,
-    utterance: [], utteranceBytes: 0, preRoll: [], processing: false, turnAborter: null, currentTurnId: "", currentTrace: {}, lastSpeechFrameMs: 0, lastEndpointMs: 0, inboundPcm: [], outboundPcm: [], recordedBytes: 0, closed: false, allowInterruptions: true,
+    utterance: [], utteranceBytes: 0, preRoll: [], processing: false, turnAborter: null, currentTurnId: "", currentTrace: {}, lastSpeechFrameMs: 0, lastEndpointMs: 0, recordingWriter: null, recordingWriteTail: Promise.resolve(), recordingPendingBytes: 0, recordingFailed: false, recordedBytes: 0, closed: false, allowInterruptions: true,
     tracks: [], encoding: "audio/x-mulaw", sampleRate: 8000, startedAt: now, lastMediaAt: now, lastPongAt: now, lifetimeTimer: null, idleTimer: null, heartbeatTimer: null, recordingClockOffsetMs: null, lastDiagnosticAt: now, lastSpeechAt: now, silenceTimeoutMs: auth.silenceTimeoutSeconds * 1000, silenceTimer: null, hangupRequested: false, noiseFloor: 0, lastSequenceNumber: null,
     diagnostics: { mediaFrames: 0, inboundFrames: 0, ignoredTrackFrames: 0, missingTrackFrames: 0, malformedFrames: 0, decodedBytes: 0, decodedPcmBytes: 0, resampledFrames: 0, pcmuPayloadBytes: 0, pcmuSilenceBytes: 0, pcmuAllSilenceFrames: 0, sequenceGaps: 0, chunkGaps: 0, timestampGaps: 0, timestampBackwards: 0, firstMediaTimestampMs: null, lastMediaTimestampMs: null, lastChunk: null, rmsSumSquares: 0, rmsFrames: 0, maxRms: 0, lastThresholdRms: VAD_BASE_RMS, lastEndpointThresholdMs: null, framesAboveThreshold: 0, speechFrames: 0, speechDuringPlaybackFrames: 0, speechDuringProcessingFrames: 0, speechOnsets: 0, dispatchedTurns: 0, noSpeechTurns: 0, successfulTurns: 0, playAudioChunks: 0, clearAudioCount: 0, checkpointCount: 0, stopCommands: 0, firstAudioByteMs: null, lastStageLatency: {}, lastTurnStatus: "connected" },
   };
   sessions.add(session);
   sessionsAccepted++;
   peakSessionCount = Math.max(peakSessionCount, sessions.size);
-  session.lifetimeTimer = setTimeout(() => socket.terminate(), MAX_SESSION_MS);
+  session.lifetimeTimer = setTimeout(() => socket.terminate(), maxSessionDurationMs(session));
   session.idleTimer = setInterval(() => { if (Date.now() - session.lastMediaAt > IDLE_SESSION_MS) socket.terminate(); }, 5000);
   session.heartbeatTimer = setInterval(() => {
     if (socket.readyState !== WebSocket.OPEN) return;
@@ -829,12 +832,13 @@ const resourceTimer = setInterval(() => {
   const active = [...sessions];
   const outboundBufferedBytes = active.reduce((sum, session) => sum + session.socket.bufferedAmount, 0);
   const pendingUtteranceBytes = active.reduce((sum, session) => sum + session.utteranceBytes, 0);
-  const recordingBufferedBytes = active.reduce((sum, session) => sum + session.recordedBytes, 0);
+  const recordingCapturedBytes = active.reduce((sum, session) => sum + session.recordedBytes, 0);
+  const recordingPendingBytes = active.reduce((sum, session) => sum + session.recordingPendingBytes, 0);
   peakOutboundBufferedBytes = Math.max(peakOutboundBufferedBytes, outboundBufferedBytes);
   peakUtteranceBytes = Math.max(peakUtteranceBytes, pendingUtteranceBytes);
   console.log(JSON.stringify({ event: "voice_runtime_metrics", activeSessions: active.length, peakSessionCount,
     sessionsAccepted, sessionsClosed, abnormalSessionCloses, sessionsErrored, failedMediaTurns, failedGreetings,
-    outboundBufferedBytes, peakOutboundBufferedBytes, pendingUtteranceBytes, peakUtteranceBytes, recordingBufferedBytes,
+    outboundBufferedBytes, peakOutboundBufferedBytes, pendingUtteranceBytes, peakUtteranceBytes, recordingCapturedBytes, recordingPendingBytes,
     rssBytes: process.memoryUsage().rss, heapUsedBytes: process.memoryUsage().heapUsed,
     cpuPercent: Number(((cpu.user + cpu.system) / elapsedUs * 100).toFixed(2)),
     eventLoopDelayP95Ms: Number((loopDelay.percentile(95) / 1e6).toFixed(2)), voiceStages: voiceMetricSnapshot() }));

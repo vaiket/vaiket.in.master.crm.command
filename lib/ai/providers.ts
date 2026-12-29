@@ -1,7 +1,7 @@
 import { createSign } from "node:crypto";
 import { readFile } from "node:fs/promises";
 import { createAdminClient } from "../supabase/admin";
-import { reserveAiBudget, settleAiBudget } from "./budget";
+import { groqLlmCostUsd, groqLlmInputTokenEstimate, groqSttCostUsd, reserveAiBudget, settleAiBudget } from "./budget";
 import { ProviderError } from "./provider-error";
 export { ProviderError } from "./provider-error";
 
@@ -52,7 +52,7 @@ export async function recordUsage(input: {
   if (error) console.error("CRM usage tracking write failed.");
 }
 
-export async function transcribeWithGroq(file: File, language?: string, options: { deferUsage?: boolean; prompt?: string; model?: string; onRequest?: () => void; signal?: AbortSignal } = {}) {
+export async function transcribeWithGroq(file: File, language?: string, options: { deferUsage?: boolean; prompt?: string; model?: string; estimatedAudioSeconds?: number; onRequest?: () => void; signal?: AbortSignal } = {}) {
   const started = Date.now();
   const key = required("GROQ_API_KEY");
   const model = options.model?.trim() || process.env.VOBIZ_GROQ_STT_MODEL?.trim() || process.env.GROQ_STT_MODEL?.trim() || "whisper-large-v3-turbo";
@@ -75,7 +75,11 @@ export async function transcribeWithGroq(file: File, language?: string, options:
   }
   if (options.prompt?.trim()) form.append("prompt", options.prompt.trim().slice(0, 900));
   form.append("temperature", "0");
-  const reservation = await reserveAiBudget("groq", "speech_to_text", Number(process.env.AI_STT_RESERVE_USD ?? 0.5));
+  const estimatedAudioSeconds = options.estimatedAudioSeconds;
+  const reservationEstimate = Number.isFinite(estimatedAudioSeconds) && Number(estimatedAudioSeconds) > 0
+    ? groqSttCostUsd(Number(estimatedAudioSeconds), model) * 1.5
+    : Number(process.env.AI_STT_RESERVE_USD ?? 0.5);
+  const reservation = await reserveAiBudget("groq", "speech_to_text", reservationEstimate);
   let billedUsd = reservation.estimateUsd; let succeeded = false;
   try {
   options.onRequest?.();
@@ -107,10 +111,8 @@ export async function transcribeWithGroq(file: File, language?: string, options:
     const status = response.status === 429 ? 429 : response.status === 401 || response.status === 403 ? 502 : response.status >= 500 ? 503 : 502;
     throw new ProviderError("groq", providerError.code || data.error?.code || providerError.type || data.error?.type || `http_${response.status}`, providerError.message || data.error?.message || `Groq STT returned HTTP ${response.status}`, status, { upstreamStatus: response.status, retryAfterMs, rateLimitHeaders, attempts: 1 });
   }
-  const defaultSttRate = model.includes("turbo") ? process.env.GROQ_STT_TURBO_USD_PER_HOUR ?? 0.04 : process.env.GROQ_STT_LARGE_USD_PER_HOUR ?? 0.111;
-  const sttRatePerHour = Number(process.env.GROQ_STT_COST_USD_PER_HOUR ?? defaultSttRate);
   const costUsd = Number.isFinite(data.duration) && Number(data.duration) > 0
-    ? Math.max(0, Number(data.duration) * (Number.isFinite(sttRatePerHour) ? sttRatePerHour : 0) / 3600)
+    ? groqSttCostUsd(Number(data.duration), model)
     : reservation.estimateUsd;
   billedUsd = costUsd; succeeded = true;
   await storeProviderUsage({ provider: "groq", operation: "speech_to_text", units: data.duration || 0, unitType: "audio_seconds", latencyMs, status: "success", costUsd }, options.deferUsage === true);
@@ -148,7 +150,8 @@ export async function respondWithGroq(messages: ChatMessage[], model?: string, o
   const requestBody = { model: selectedModel, messages, temperature: 0.3, max_completion_tokens: 300, reasoning_effort: "low", stream: true, stream_options: { include_usage: true } };
   const configuredAttempts = Number(process.env.GROQ_LLM_MAX_ATTEMPTS ?? 2);
   const maxAttempts = Math.max(1, Math.min(3, Math.floor(options.maxAttempts ?? configuredAttempts) || 1));
-  const reservation = await reserveAiBudget("groq", "conversation_response", Number(process.env.AI_GROQ_LLM_RESERVE_USD ?? 0.1) * maxAttempts);
+  const estimatedInputTokens = groqLlmInputTokenEstimate(messages);
+  const reservation = await reserveAiBudget("groq", "conversation_response", groqLlmCostUsd(estimatedInputTokens, 300) * 1.5 * maxAttempts);
   const timeoutMs = Math.max(1000, Math.min(120000, Number(process.env.VOBIZ_GROQ_LLM_TIMEOUT_MS ?? 30000) || 30000));
   const timeoutSignal = AbortSignal.timeout(timeoutMs);
   const signal = options.signal ? AbortSignal.any([options.signal, timeoutSignal]) : timeoutSignal;
@@ -232,10 +235,8 @@ export async function respondWithGroq(messages: ChatMessage[], model?: string, o
     const latencyMs = Date.now() - started;
     if (!text) throw new ProviderError("groq", "empty_response", "Groq LLM returned an empty response.", 503, { upstreamStatus: 200, rateLimitHeaders, attempts });
     const usageValue = usage as GroqUsage | null;
-    const inputRate = Number(process.env.GROQ_GPT_OSS_20B_INPUT_USD_PER_MILLION ?? 0.17);
-    const outputRate = Number(process.env.GROQ_GPT_OSS_20B_OUTPUT_USD_PER_MILLION ?? 0.36);
     const costUsd = usageValue && Number.isFinite(usageValue.prompt_tokens) && Number.isFinite(usageValue.completion_tokens)
-      ? ((usageValue.prompt_tokens ?? 0) * (Number.isFinite(inputRate) ? inputRate : 0) + (usageValue.completion_tokens ?? 0) * (Number.isFinite(outputRate) ? outputRate : 0)) / 1_000_000
+      ? groqLlmCostUsd(usageValue.prompt_tokens ?? 0, usageValue.completion_tokens ?? 0)
       : reservation.estimateUsd;
     billedUsd = attempts > 1 ? reservation.estimateUsd : costUsd; succeeded = true;
     await storeProviderUsage({ provider: "groq", operation: "conversation_response", units: usageValue?.total_tokens || 0, unitType: "tokens", latencyMs, status: "success", costUsd }, options.deferUsage === true);

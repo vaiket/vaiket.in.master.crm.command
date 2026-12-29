@@ -44,11 +44,16 @@ const eligibilityFingerprint = () => run("psql", ["-X", "-A", "-t", "-v", "ON_ER
     coalesce((select md5(prosrc) from pg_proc where oid='public.crm_admit_vobiz_call(uuid,uuid,text,uuid)'::regprocedure),'missing')`]);
 
 let created = false;
+let legacyTestBeforeNormalMigration = false;
 try {
   await run("createdb", [...connection, database]);
   created = true;
   await sqlFile(join("tests", "sql", "bootstrap.sql"));
   for (const file of files) {
+    if (full && file.endsWith("202612290001_normal_manual_calling.sql")) {
+      await sqlFile(join("tests", "sql", "manual_test_number_exception.sql"));
+      legacyTestBeforeNormalMigration = true;
+    }
     if (cdrAfter004 && file.endsWith("202612280003_vobiz_cdr_reconciliation.sql")) continue;
     if (!reconcile || !file.split(/[\\/]/).at(-1).startsWith("20261227") && !file.split(/[\\/]/).at(-1).startsWith("20261228")) await sqlFile(file);
   }
@@ -76,6 +81,8 @@ try {
   if (cdrAfter004) {
     // This mode exercises only the production migration order and CDR fixture.
   } else if (full) {
+    if (!legacyTestBeforeNormalMigration) throw new Error("The historical test-number exception regression did not run before the current migration.");
+    await sqlFile(join("tests", "sql", "normal_manual_calling.sql"));
     await sqlFile(join("tests", "sql", "manual_test_number_exception.sql"));
     await sqlFile(join("tests", "sql", "milestone01_security_calls.sql"));
     await sqlFile(join("tests", "sql", "vobiz_cdr_reconciliation.sql"));
@@ -86,13 +93,14 @@ try {
     await run(process.execPath, ["scripts/generate-db-types.mjs"], localEnv);
     await sqlFile(join("tests", "sql", "ai_budget.sql"));
     await run(process.execPath, ["tests/integration/concurrent-budget.mjs"], localEnv);
-    console.log("PASS SQL permissions, callback idempotency, queue isolation, concurrent admission, atomic AI budget, and generated types");
+    console.log("PASS SQL permissions, preserved manual test exception, four-hour duration, callback idempotency, queue isolation, concurrent admission, atomic AI budget, and generated types");
   } else {
     await sqlFile(join("tests", "sql", "milestone02_customer_fixture.sql"));
     await sqlFile(join("tests", "sql", "milestone01_import_knowledge.sql"));
     await sqlFile(join("tests", "sql", "production_security.sql"));
     await sqlFile(join("tests", "sql", "release_security.sql"));
     await sqlFile(join("tests", "sql", "ai_budget.sql"));
+    await sqlFile(join("tests", "sql", "normal_manual_calling.sql"));
     console.log("PASS synthetic Customer 360 fixture, import compensation, knowledge history, AI budget limits, and security boundaries");
   }
 } finally {

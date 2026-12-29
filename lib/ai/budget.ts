@@ -54,3 +54,23 @@ export function sarvamCostUsd(characters: number, model?: string) {
   const usdPerInr = Number(process.env.AI_USD_PER_INR ?? 0.014);
   return Math.max(0.000001, characters * Math.max(defaultRate, Number.isFinite(inrPerThousand) ? inrPerThousand : defaultRate) / 1000 * (Number.isFinite(usdPerInr) ? usdPerInr : 0.014));
 }
+
+export function groqSttCostUsd(seconds: number, model?: string) {
+  const defaultRate = model?.includes("turbo") ? 0.04 : 0.111;
+  const configuredRate = Number(process.env.GROQ_STT_COST_USD_PER_HOUR ??
+    (model?.includes("turbo") ? process.env.GROQ_STT_TURBO_USD_PER_HOUR ?? defaultRate : process.env.GROQ_STT_LARGE_USD_PER_HOUR ?? defaultRate));
+  const rate = Number.isFinite(configuredRate) && configuredRate >= 0 ? configuredRate : defaultRate;
+  return Math.max(0.000001, Math.max(0, seconds) * rate / 3600);
+}
+
+export function groqLlmCostUsd(inputTokens: number, outputTokens: number) {
+  const inputRate = Number(process.env.GROQ_GPT_OSS_20B_INPUT_USD_PER_MILLION ?? 0.17);
+  const outputRate = Number(process.env.GROQ_GPT_OSS_20B_OUTPUT_USD_PER_MILLION ?? 0.36);
+  return Math.max(0.000001, (Math.max(0, inputTokens) * (Number.isFinite(inputRate) ? inputRate : 0.17)
+    + Math.max(0, outputTokens) * (Number.isFinite(outputRate) ? outputRate : 0.36)) / 1_000_000);
+}
+
+export function groqLlmInputTokenEstimate(messages: Array<{ content: string }>) {
+  // Roughly three characters per token is conservative for mixed Hindi/English text.
+  return Math.max(1, Math.ceil(messages.reduce((sum, message) => sum + message.content.length, 0) / 3));
+}

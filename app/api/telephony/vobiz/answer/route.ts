@@ -51,7 +51,7 @@ export async function POST(request: Request) {
   if (process.env.NODE_ENV === "production" && (mediaUrl.protocol !== "wss:" || mediaUrl.hostname !== "voice.vaiket.in" || mediaUrl.pathname !== "/ws")) return new NextResponse("Media stream endpoint is invalid", { status: 503 });
   const direction = outgoing ? "outgoing" : "incoming";
   const recordingConsent = outgoing && query.get("recordingConsent") === "true";
-  const silenceTimeoutSeconds = Number((outgoing ? query.get("silenceTimeoutSeconds") : null) ?? process.env.VOBIZ_DEFAULT_SILENCE_TIMEOUT_SECONDS ?? 45);
+  const silenceTimeoutSeconds = Number((outgoing ? query.get("silenceTimeoutSeconds") : null) ?? process.env.VOBIZ_DEFAULT_SILENCE_TIMEOUT_SECONDS ?? 0);
   if (!Number.isInteger(silenceTimeoutSeconds) || silenceTimeoutSeconds < 0 || silenceTimeoutSeconds > 900) return new NextResponse("Silence timeout is invalid", { status: 400 });
   const aiRetryAttempts = Number((outgoing ? query.get("aiRetryAttempts") : null) ?? process.env.VOBIZ_AI_RETRY_ATTEMPTS ?? 1);
   if (!Number.isInteger(aiRetryAttempts) || aiRetryAttempts < 1 || aiRetryAttempts > 2) return new NextResponse("AI retry policy is invalid", { status: 400 });

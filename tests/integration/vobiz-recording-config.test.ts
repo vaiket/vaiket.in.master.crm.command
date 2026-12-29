@@ -12,9 +12,10 @@ test("missing CRM recording storage returns a retryable 503 without touching the
   console.error = (...values) => { logs.push(values.map(String).join(" ")); };
   try {
     const request = new Request("http://127.0.0.1:5000/api/telephony/vobiz/recording", {
-      method: "POST", headers: { "content-type": "application/json", "x-vobiz-edge-secret": "synthetic-edge-secret" },
-      body: JSON.stringify({ callId: "synthetic-call", conversationId: "12345678-1234-1234-1234-123456789abc",
-        checksumSha256: "0".repeat(64), audio: "c3ludGhldGlj" }),
+      method: "POST", headers: { "content-type": "audio/wav", "x-vobiz-edge-secret": "synthetic-edge-secret",
+        "x-vobiz-call-id": "synthetic-call", "x-vobiz-conversation-id": "12345678-1234-1234-1234-123456789abc",
+        "x-vobiz-direction": "outgoing", "x-vobiz-channels": "2", "x-vobiz-checksum-sha256": "0".repeat(64) },
+      body: new Uint8Array(44),
     });
     const response = await POST(request);
     assert.equal(response.status, 503);

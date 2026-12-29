@@ -34,14 +34,15 @@ const outMuLaw = Buffer.from(Array.from({ length: Math.floor(outPcm.length / 2) 
 const crm = createServer(async (request, response) => {
   if (request.headers["x-vobiz-edge-secret"] !== edgeSecret) { response.writeHead(401); response.end(); return; }
   const chunks = []; for await (const chunk of request) chunks.push(chunk);
+  if (request.url === "/api/telephony/vobiz/recording") {
+    recordedAudio = Buffer.concat(chunks);
+    const checksumSha256 = String(request.headers["x-vobiz-checksum-sha256"] ?? "");
+    assert.equal(createHash("sha256").update(recordedAudio).digest("hex"), checksumSha256);
+    response.writeHead(200, { "content-type": "application/json" });
+    response.end(JSON.stringify({ stored: true, checksumSha256 })); return;
+  }
   const body = JSON.parse(Buffer.concat(chunks).toString());
   if (request.url === "/api/telephony/vobiz/media-event") { mediaEvents.push(body); response.writeHead(200, { "content-type": "application/json" }); response.end('{"stored":true}'); return; }
-  if (request.url === "/api/telephony/vobiz/recording") {
-    recordedAudio = body.audio;
-    assert.equal(createHash("sha256").update(Buffer.from(body.audio, "base64")).digest("hex"), body.checksumSha256);
-    response.writeHead(200, { "content-type": "application/json" });
-    response.end(JSON.stringify({ stored: true, checksumSha256: body.checksumSha256 })); return;
-  }
   if (request.url !== "/api/telephony/vobiz/media-turn") { response.writeHead(404); response.end(); return; }
   turnCalls.push(body);
   if (body.preload) { response.writeHead(200, { "content-type": "application/json" }); response.end('{"preloaded":true}'); return; }
@@ -244,7 +245,7 @@ assert.ok(endpointThresholds.includes(850), `short speech did not use the conser
 assert.ok(endpointThresholds.includes(600), `medium-length speech did not use the base endpoint threshold: ${endpointThresholds}`);
 assert.ok(finalDiagnostics?.sequenceGaps === 0 && finalDiagnostics?.chunkGaps === 0, "media sequence or chunk gaps were reported");
 assert.ok(recordedAudio, "consented recording was not posted to the CRM storage endpoint");
-const recording = Buffer.from(recordedAudio, "base64");
+const recording = recordedAudio;
 assert.equal(recording.toString("ascii", 0, 4), "RIFF", "stored recording is not a WAV file");
 assert.equal(recording.readUInt32LE(24), 8000, "stored recording is not 8 kHz");
 assert.equal(recording.readUInt16LE(22), 2, "recording must contain separate inbound and outbound channels");

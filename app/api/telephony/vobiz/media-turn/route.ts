@@ -402,9 +402,13 @@ export async function POST(request: Request) {
     const historyBeforeStt = await historyPromise;
     const audioBytes = Buffer.from(body.audio!, "base64");
     const audioFile = new File([audioBytes], "caller.wav", { type: "audio/wav" });
+    const wavSampleRate = audioBytes.length >= 44 && audioBytes.toString("ascii", 0, 4) === "RIFF" ? audioBytes.readUInt32LE(24) : 8000;
+    const wavChannels = audioBytes.length >= 44 ? audioBytes.readUInt16LE(22) : 1;
+    const wavBits = audioBytes.length >= 44 ? audioBytes.readUInt16LE(34) : 16;
+    const estimatedAudioSeconds = Math.max(1, Math.min(125, (audioBytes.length - 44) / Math.max(1, wavSampleRate * wavChannels * wavBits / 8)));
     const sttPrompt = process.env.VOBIZ_STT_PROMPT?.trim() || `${agent.name}; Vaiket; Vaiket ReVibe; seller profile; seller registration; refurbished laptops; product listing; GST; PAN; verification. This is a Hindi and Hinglish phone call. Transcribe exactly what the caller says, preserving English business terms in English. Do not summarize or translate.`;
     logVoiceStage(turnId, "stt_request", "started", routeStarted, { wavBytes: audioBytes.length });
-    const transcribed = await transcribeWithGroq(audioFile, agent.language || undefined, { deferUsage: true, prompt: sttPrompt,
+    const transcribed = await transcribeWithGroq(audioFile, agent.language || undefined, { deferUsage: true, prompt: sttPrompt, estimatedAudioSeconds,
       model: process.env.VOBIZ_GROQ_STT_MODEL?.trim() || "whisper-large-v3", signal: request.signal, onRequest: () => { trace.sttRequest = voiceNowMs(); } });
     trace.sttComplete = voiceNowMs();
     logVoiceStage(turnId, "stt_response", "completed", routeStarted, { transcriptCharacters: transcribed.text.length, sttMs: transcribed.latencyMs });

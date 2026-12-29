@@ -12,7 +12,12 @@ export async function PATCH(request: Request, { params }: { params: Promise<{ id
   if (!body) return NextResponse.json({ error: "Invalid JSON body." }, { status: 400 });
   const allowed = ["name", "system_prompt", "master_instructions", "master_instructions_required", "voice", "language", "active", "agent_type", "voice_provider", "voice_name", "voice_speed", "languages", "greeting", "knowledge_base", "conversation_rules", "conversation_goal", "max_call_duration_seconds", "allow_interruptions", "capture_transcript", "llm_provider", "model", "temperature"];
   const updates: Record<string, unknown> = { updated_by: auth.userId };
-  for (const key of allowed) if (key in body) updates[key] = body[key];
+  for (const key of allowed) if (key in body) {
+    if (key === "max_call_duration_seconds") {
+      if (typeof body[key] !== "number" || !Number.isFinite(body[key])) return NextResponse.json({ error: "Maximum call duration must be a number." }, { status: 400 });
+      updates[key] = Math.max(30, Math.min(14_400, Math.floor(body[key] as number)));
+    } else updates[key] = body[key];
+  }
   const { id } = await params;
   const { data, error } = await client.from("ai_agents").update(updates).eq("id", id).select("*").single();
   if (error) return NextResponse.json({ error: "The request could not be completed." }, { status: 500 });

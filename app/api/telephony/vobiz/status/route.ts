@@ -53,7 +53,7 @@ export async function GET() {
     admin.rpc("crm_ai_is_track_only_number", { p_phone: "+917992458570" }),
   ]);
   const testNumberVerified = !testException.error && testException.data === true;
-  const testAi = testNumberVerified ? await voiceAiReadiness(admin, staff.userId, true) : null;
+  const testAi = testNumberVerified ? await voiceAiReadiness(admin, staff.userId, { trackOnly: true }) : null;
   // A failed count must remain unknown; treating it as zero would show a false free call slot.
   const activeCallCount = activeCalls.error ? null : activeCalls.count;
   const inboundEligible = callerIdAssigned && numbers.some((number) => {
@@ -75,7 +75,7 @@ export async function GET() {
   ].filter(Boolean);
   const reasons = [...commonReasons, !ai.ready && ai.reason].filter(Boolean);
   const testNumberReasons = [...commonReasons,
-    !testNumberVerified && "Test-number exception is unavailable.",
+    !testNumberVerified && "Test-number policy could not be verified or is unavailable.",
     testNumberVerified && !testAi?.ready && testAi?.reason].filter(Boolean);
   const commonReady = configured && accountReachable && outboundEligible && outboundConfigured
     && statusConfigured && mediaConfigured && webhook.ready && activeCallCount === 0 && dialingEnabled;

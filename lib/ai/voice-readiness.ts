@@ -1,11 +1,25 @@
 import type { createAdminClient } from "../supabase/admin";
-import { sarvamCostUsd } from "./budget";
+import { groqLlmCostUsd, groqSttCostUsd, sarvamCostUsd } from "./budget";
 
 type Admin = NonNullable<ReturnType<typeof createAdminClient>>;
 export type VoiceAiReadiness = { ready: boolean; code: string; reason: string };
 
 /** Read only admission preflight. The budget reservation RPC remains authoritative per turn. */
-export async function voiceAiReadiness(admin: Admin, actorId: string, trackOnly = false): Promise<VoiceAiReadiness> {
+export function estimateVoiceAdmissionUsd(input: { greetingCharacters?: number; retryAttempts?: number }) {
+  const sttModel = process.env.VOBIZ_GROQ_STT_MODEL?.trim() || "whisper-large-v3";
+  const ttsModel = process.env.SARVAM_TTS_MODEL === "bulbul:v3" ? "bulbul:v3" : "bulbul:v4-flash";
+  const retryAttempts = Math.max(1, Math.min(2, Math.floor(input.retryAttempts ?? 1) || 1));
+  const greetingCharacters = Math.max(0, Math.min(2500, Math.floor(input.greetingCharacters ?? 250)));
+  const expectedReplyCharacters = 500;
+  const firstUtteranceSeconds = 30;
+  const promptTokens = 12_000;
+  const providerHeadroom = 1.5;
+  return groqSttCostUsd(firstUtteranceSeconds, sttModel) * providerHeadroom
+    + groqLlmCostUsd(promptTokens, 300) * providerHeadroom * retryAttempts
+    + (sarvamCostUsd(greetingCharacters, ttsModel) + sarvamCostUsd(expectedReplyCharacters, ttsModel)) * providerHeadroom;
+}
+
+export async function voiceAiReadiness(admin: Admin, actorId: string, options: { greetingCharacters?: number; retryAttempts?: number; trackOnly?: boolean } = {}): Promise<VoiceAiReadiness> {
   if (process.env.AI_SPENDING_ENABLED !== "true" || process.env.AI_SPENDING_KILL_SWITCH === "true")
     return { ready: false, code: "ai_spending_disabled", reason: "AI spending is disabled by server policy." };
   if (!process.env.GROQ_API_KEY?.trim() || !process.env.SARVAM_API_KEY?.trim())
@@ -15,7 +29,7 @@ export async function voiceAiReadiness(admin: Admin, actorId: string, trackOnly 
     .eq("id", true).maybeSingle();
   if (error || !data) return { ready: false, code: "ai_budget_unavailable", reason: "AI budget policy could not be verified." };
   if (!data.enabled) return { ready: false, code: "ai_budget_disabled", reason: "AI budget policy is disabled." };
-  if (trackOnly) return { ready: true, code: "track_only", reason: "Verified manual test call tracks AI usage without internal budget limits." };
+  if (options.trackOnly) return { ready: true, code: "ready", reason: "AI providers and the dedicated manual test-number policy are ready." };
   if (Number(data.organization_monthly_usd) <= 0 || Number(data.actor_monthly_usd) <= 0
     || data.organization_daily_requests <= 0 || data.actor_daily_requests <= 0)
     return { ready: false, code: "ai_budget_zero_limit", reason: "AI budget policy has a zero spending or request limit." };
@@ -41,10 +55,7 @@ export async function voiceAiReadiness(admin: Admin, actorId: string, trackOnly 
     if (row.created_at >= dayStart) { orgDaily++; if (isActor) actorDaily++; }
     if (row.state === "active" && row.expires_at > now.toISOString()) { orgActive++; if (isActor) actorActive++; }
   }
-  const model = process.env.SARVAM_TTS_MODEL === "bulbul:v3" ? "bulbul:v3" : "bulbul:v4-flash";
-  const estimate = Number(process.env.AI_STT_RESERVE_USD ?? 0.5)
-    + Number(process.env.AI_GROQ_LLM_RESERVE_USD ?? 0.1) * Math.max(1, Math.min(2, Number(process.env.VOBIZ_AI_RETRY_ATTEMPTS ?? 1)))
-    + 2 * sarvamCostUsd(2500, model) * 1.5;
+  const estimate = estimateVoiceAdmissionUsd(options);
   if (!Number.isFinite(estimate) || estimate <= 0 || orgSpend + estimate > Number(data.organization_monthly_usd)
     || actorSpend + estimate > Number(data.actor_monthly_usd))
     return { ready: false, code: "ai_budget_exhausted", reason: "AI spending budget is insufficient for a voice call." };

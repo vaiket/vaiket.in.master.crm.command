@@ -40,18 +40,18 @@ export async function POST(request: Request) {
   if (!/^\+[1-9]\d{7,14}$/.test(destination)) return NextResponse.json({ error: "Enter a valid E.164 phone number." }, { status: 400 });
   const admin = createAdminClient();
   if (!admin) return NextResponse.json({ error: "Call admission service unavailable." }, { status: 503 });
-  let trackOnly = false;
+  let testNumberTrackOnly = false;
   if (destination === "+917992458570") {
     const { data, error } = await admin.rpc("crm_ai_is_track_only_number", { p_phone: destination });
     if (error || typeof data !== "boolean") return NextResponse.json({ error: "Test-number policy could not be verified." }, { status: 503 });
-    trackOnly = data;
+    testNumberTrackOnly = data;
   }
-  if (!trackOnly) {
+  if (!testNumberTrackOnly) {
     const limited = rateLimit(`dial:${auth.userId}`, 10);
     if (limited) return limited;
   }
   const { data: agent, error: agentError } = await auth.client.from("ai_agents")
-    .select("id,active,max_call_duration_seconds").eq("id", body.agentId).single();
+    .select("id,active,max_call_duration_seconds,greeting").eq("id", body.agentId).single();
   if (agentError || !agent?.active) return NextResponse.json({ error: "The selected AI agent is unavailable." }, { status: 400 });
   if (!vobizCredentials() || !process.env.VOBIZ_FROM_NUMBER?.trim() || !process.env.VOBIZ_ANSWER_URL?.trim()
     || !process.env.VOBIZ_STATUS_CALLBACK_URL?.trim() || !process.env.VOBIZ_MEDIA_WS_URL?.trim()) {
@@ -76,7 +76,14 @@ export async function POST(request: Request) {
   } catch { return NextResponse.json({ error: "Vobiz callbacks require valid HTTPS endpoints and secure media transport." }, { status: 503 }); }
   const webhook = await probeVobizAnswerEndpoint(process.env.VOBIZ_ANSWER_URL.trim());
   if (!webhook.ready) return NextResponse.json({ error: webhook.reason }, { status: 503 });
-  const ai = await voiceAiReadiness(admin, auth.userId, trackOnly);
+  const configuredMaxDuration = configuredInteger("VOBIZ_MAX_CALL_DURATION_SECONDS", 14_400, 30, 14_400);
+  const agentMaxDuration = Math.max(30, Math.min(14_400, Number(agent.max_call_duration_seconds ?? 900)));
+  const maxDuration = Math.min(configuredMaxDuration, Number.isFinite(agentMaxDuration) ? agentMaxDuration : 900);
+  const requestedDuration = Math.floor(Number(body.durationSeconds ?? configuredInteger("VOBIZ_DEFAULT_CALL_DURATION_SECONDS", 900, 30, 14_400)) || 900);
+  const durationSeconds = Math.max(30, Math.min(maxDuration, requestedDuration));
+  const silenceTimeoutSeconds = Math.max(0, Math.min(900, Math.floor(Number(body.silenceTimeoutSeconds ?? configuredInteger("VOBIZ_DEFAULT_SILENCE_TIMEOUT_SECONDS", 0, 0, 900)) || 0)));
+  const aiRetryAttempts = Math.max(1, Math.min(2, Math.floor(Number(body.aiRetryAttempts ?? configuredInteger("VOBIZ_AI_RETRY_ATTEMPTS", 1, 1, 2)) || 1)));
+  const ai = await voiceAiReadiness(admin, auth.userId, { greetingCharacters: agent.greeting?.length ?? 250, retryAttempts: aiRetryAttempts, trackOnly: testNumberTrackOnly });
   if (!ai.ready) return NextResponse.json({ error: ai.reason, code: ai.code }, { status: 503 });
 
   // A missing hangup callback must not block the next manual call once Vobiz has a completed CDR.
@@ -105,10 +112,6 @@ export async function POST(request: Request) {
       p_provider_call_id: providerCallId ?? null, p_payload: payload ?? {},
     });
 
-  const maxDuration = Math.min(configuredInteger("VOBIZ_MAX_CALL_DURATION_SECONDS", 900, 30, 7200), Number(agent.max_call_duration_seconds ?? 900));
-  const durationSeconds = Math.max(30, Math.min(maxDuration, Math.floor(Number(body.durationSeconds ?? configuredInteger("VOBIZ_DEFAULT_CALL_DURATION_SECONDS", 180, 30, 7200)) || 180)));
-  const silenceTimeoutSeconds = Math.max(0, Math.min(900, Math.floor(Number(body.silenceTimeoutSeconds ?? configuredInteger("VOBIZ_DEFAULT_SILENCE_TIMEOUT_SECONDS", 45, 0, 900)) || 0)));
-  const aiRetryAttempts = Math.max(1, Math.min(2, Math.floor(Number(body.aiRetryAttempts ?? configuredInteger("VOBIZ_AI_RETRY_ATTEMPTS", 1, 1, 2)) || 1)));
   answerUrl.searchParams.set("agentId", agent.id);
   answerUrl.searchParams.set("conversationId", admission.conversationId);
   answerUrl.searchParams.set("direction", "outgoing");
