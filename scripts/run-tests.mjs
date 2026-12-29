@@ -10,5 +10,5 @@ if (!["unit", "integration"].includes(suite)) {
 const directory = join("tests", suite);
 const files = readdirSync(directory).filter(name => name.endsWith(".test.ts")).sort().map(name => join(directory, name));
 if (!files.length) throw new Error(`No ${suite} tests found.`);
-const result = spawnSync(process.execPath, ["--import", "tsx", "--test", ...files], { stdio: "inherit", env: process.env });
+const result = spawnSync(process.execPath, ["--import", "tsx", "--test", "--test-concurrency=1", ...files], { stdio: "inherit", env: process.env });
 process.exit(result.status ?? 1);

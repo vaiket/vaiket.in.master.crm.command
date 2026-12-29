@@ -96,7 +96,8 @@ try {
     await run(process.execPath, ["scripts/generate-db-types.mjs"], localEnv);
     await sqlFile(join("tests", "sql", "ai_budget.sql"));
     await run(process.execPath, ["tests/integration/concurrent-budget.mjs"], localEnv);
-    console.log("PASS SQL permissions, preserved manual test exception, four-hour duration, callback idempotency, queue isolation, concurrent admission, atomic AI budget, and generated types");
+    await sqlFile(join("tests", "sql", "add_business_phone_calling_integrity.sql"));
+    console.log("PASS SQL permissions, preserved manual test exception, four-hour duration, Add Business phone/consent/RLS regressions, callback idempotency, queue isolation, concurrent admission, atomic AI budget, and generated types");
   } else {
     await sqlFile(join("tests", "sql", "milestone02_customer_fixture.sql"));
     await sqlFile(join("tests", "sql", "milestone01_import_knowledge.sql"));
@@ -104,6 +105,7 @@ try {
     await sqlFile(join("tests", "sql", "release_security.sql"));
     await sqlFile(join("tests", "sql", "ai_budget.sql"));
     await sqlFile(join("tests", "sql", "normal_manual_calling.sql"));
+    await sqlFile(join("tests", "sql", "add_business_phone_calling_integrity.sql"));
     console.log("PASS synthetic Customer 360 fixture, import compensation, knowledge history, AI budget limits, and security boundaries");
   }
 } finally {

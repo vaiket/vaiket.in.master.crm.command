@@ -179,7 +179,7 @@ export type Database = { public: { Tables: {
     id: string;
     business_id: string | null;
     business_phone_id: string | null;
-    phone_before: string;
+    phone_before: string | null;
     phone_after: string;
     previous_consented: boolean;
     consented: boolean;
@@ -192,7 +192,7 @@ export type Database = { public: { Tables: {
     id?: string;
     business_id?: string | null;
     business_phone_id?: string | null;
-    phone_before: string;
+    phone_before?: string | null;
     phone_after: string;
     previous_consented: boolean;
     consented: boolean;
@@ -1296,8 +1296,11 @@ export type Database = { public: { Tables: {
   crm_finish_vobiz_start: { Args: { p_actor_id: string; p_request_id: string; p_state: string; p_provider_call_id?: string; p_payload?: Json }; Returns: Json };
   crm_get_or_create_inbound_conversation: { Args: { p_provider: string; p_call_id: string }; Returns: string };
   crm_import_business_dataset: { Args: { p_rows: Json; p_summary: Json; p_mapping: Json; p_file_name: string }; Returns: Json };
+  crm_link_missing_business_phone_leads: { Args: { p_business_id: string }; Returns: undefined };
   crm_list_businesses: { Args: { p_query?: string; p_city?: string; p_category?: string; p_phone_filter?: string; p_page?: number; p_page_size?: number }; Returns: Json };
   crm_manual_call_eligibility: { Args: { p_phone: string; p_at?: string }; Returns: Json };
+  crm_normalize_business_phone: { Args: { p_raw: string }; Returns: string };
+  crm_prepare_business_phones: { Args: { p_business_id: string; p_phones: Json }; Returns: Json };
   crm_provision_employee: { Args: { p_actor_id: string; p_employee_id: string; p_full_name: string; p_role: "admin" | "manager" | "agent" }; Returns: undefined };
   crm_reconcile_vobiz_state: { Args: {  }; Returns: Json };
   crm_record_knowledge_retrieval: { Args: { p_agent_id: string; p_query: string; p_language: string; p_provider: string; p_model: string; p_context_chars: number; p_sources: Json }; Returns: string };
@@ -1312,6 +1315,7 @@ export type Database = { public: { Tables: {
   crm_save_knowledge_faq: { Args: { p_base_id: string; p_faq_id: string; p_values: Json; p_rollback_version?: number }; Returns: Json };
   crm_save_knowledge_tag: { Args: { p_base_id: string; p_name: string }; Returns: Json };
   crm_save_owned_business_profile: { Args: { p_business_id: string; p_profile: Json; p_phones: Json }; Returns: string };
+  crm_save_owned_business_profile_with_eligibility: { Args: { p_business_id: string; p_profile: Json; p_phones: Json }; Returns: Json };
   crm_set_agent_knowledge: { Args: { p_agent_id: string; p_scopes: Json; p_instructions?: string; p_required?: boolean }; Returns: Json };
   crm_set_business_phone_consent: { Args: { p_phone_id: string; p_consented: boolean; p_do_not_contact: boolean; p_source: string }; Returns: undefined };
   crm_set_lead_consent: { Args: { p_lead_id: string; p_consented: boolean; p_do_not_contact: boolean; p_source: string }; Returns: undefined };
