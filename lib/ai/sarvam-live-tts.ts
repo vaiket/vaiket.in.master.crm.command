@@ -81,7 +81,7 @@ export class SarvamLiveTtsSession {
     return session;
   }
 
-  get isOpen() { return this.socket.readyState === WebSocket.OPEN; }
+  get isOpen() { return this.socket.readyState === WebSocket.OPEN && !this.closedError; }
 
   setAudioHandler(handler: (audio: Buffer) => void) { this.audioHandler = handler; }
 
@@ -93,12 +93,14 @@ export class SarvamLiveTtsSession {
   }
 
   ping() {
+    if (this.closedError) throw this.closedError;
     if (!this.isOpen) throw this.closedError ?? ttsError("ws_disconnected");
     this.socket.send(JSON.stringify({ type: "ping" }));
   }
 
   sendText(text: string) {
     const value = text.trim();
+    if (this.closedError) throw this.closedError;
     if (!value || !this.isOpen) throw this.closedError ?? ttsError("ws_disconnected");
     if (value.length > 2500) throw ttsError("invalid_text", 400);
     if (this.socket.bufferedAmount > 64 * 1024) throw ttsError("tts_text_queue_full");
@@ -106,6 +108,7 @@ export class SarvamLiveTtsSession {
   }
 
   async flush() {
+    if (this.closedError) throw this.closedError;
     if (!this.isOpen) throw this.closedError ?? ttsError("ws_disconnected");
     if (this.finalTurn) throw ttsError("tts_turn_in_progress");
     await new Promise<void>((resolve, reject) => {
@@ -147,11 +150,12 @@ export class SarvamLiveTtsSession {
     } else if (message.type === "error") {
       const code = message.data?.code;
       this.fail(ttsError(Number.isSafeInteger(code) && code! >= 0 ? `ws_provider_${code}` : "ws_provider_error"));
+      this.socket.terminate();
     }
   }
 
   private fail(error: Error) {
-    this.closedError = error;
-    if (this.finalTurn) this.finalTurn.reject(error);
+    this.closedError ??= error;
+    if (this.finalTurn) this.finalTurn.reject(this.closedError);
   }
 }

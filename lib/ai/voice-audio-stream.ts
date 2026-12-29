@@ -1,11 +1,13 @@
 import { performance } from "node:perf_hooks";
 import { VoicePhrases } from "./voice-phrases";
+import { ProviderError } from "./provider-error";
 
 type TtsSession = { sendText(text: string): void; flush(): Promise<void>; close(): void };
 const AUDIO_QUEUE_LIMIT_BYTES = 256 * 1024;
 const AUDIO_CHUNK_LIMIT_BYTES = 64 * 1024;
 const queueMetrics = { activeStreams: 0, textPhrases: 0, textCharacters: 0, audioBytes: 0,
-  peakTextPhrases: 0, peakTextCharacters: 0, peakAudioBytes: 0 };
+  peakTextPhrases: 0, peakTextCharacters: 0, peakAudioBytes: 0,
+  producedAudioBytes: 0, deliveredAudioBytes: 0, sentTtsPhrases: 0, failedStreams: 0 };
 
 export function voiceAudioQueueSnapshot() { return { ...queueMetrics }; }
 
@@ -86,6 +88,7 @@ export async function createVoiceAudioStream<T>(options: {
       if (chunk) {
         audioQueueBytes -= chunk.byteLength;
         queueMetrics.audioBytes = Math.max(0, queueMetrics.audioBytes - chunk.byteLength);
+        queueMetrics.deliveredAudioBytes += chunk.byteLength;
         value.enqueue(chunk);
         return;
       }
@@ -104,6 +107,7 @@ export async function createVoiceAudioStream<T>(options: {
   queueMetrics.activeStreams++;
   const fail = (error: unknown, stage: "llm" | "tts" | "stream" = "stream") => {
     if (streamClosed) return;
+    queueMetrics.failedStreams++;
     if (firstAudioSeen) options.onFailure?.(error, stage);
     const failure = error instanceof Error ? error : new Error("Voice stream failed.");
     streamClosed = true;
@@ -133,13 +137,14 @@ export async function createVoiceAudioStream<T>(options: {
   const pushAudio = (audio: Buffer) => {
     if (streamClosed || aborter.signal.aborted || !audio.length) return;
     if (audio.length > AUDIO_CHUNK_LIMIT_BYTES || audioQueueBytes + audio.length > AUDIO_QUEUE_LIMIT_BYTES) {
-      fail(new Error("Voice audio queue exceeded its limit."));
+      fail(new ProviderError("sarvam", "tts_audio_queue_limit", "Voice audio queue exceeded its limit.", 503), "tts");
       return;
     }
     const chunk = new Uint8Array(audio);
     audioQueue.push(chunk);
     audioQueueBytes += chunk.byteLength;
     queueMetrics.audioBytes += chunk.byteLength;
+    queueMetrics.producedAudioBytes += chunk.byteLength;
     queueMetrics.peakAudioBytes = Math.max(queueMetrics.peakAudioBytes, audioQueueBytes);
     if (!firstAudioSeen) {
       firstAudioSeen = true;
@@ -183,6 +188,7 @@ export async function createVoiceAudioStream<T>(options: {
         options.onTrace?.("first_tts_phrase", performance.now() - started);
       }
       session!.sendText(phrase);
+      queueMetrics.sentTtsPhrases++;
       await session!.flush();
     }
   };
@@ -227,7 +233,7 @@ export async function createVoiceAudioStream<T>(options: {
     try {
       const answer = await llmTask;
       await worker;
-      if (!firstAudioSeen) throw new Error("Voice synthesis produced no audio.");
+      if (!firstAudioSeen) throw new ProviderError("sarvam", "tts_empty_audio", "Voice synthesis produced no audio.", 503);
       sourceFinished = true;
       closeIfDrained();
       wakeStreamReader.current?.();
@@ -240,7 +246,7 @@ export async function createVoiceAudioStream<T>(options: {
     }
   })();
   void completion.catch(() => undefined);
-  const timeout = setTimeout(() => fail(new Error("Voice synthesis produced no prompt audio.")), 20_000);
+  const timeout = setTimeout(() => fail(new ProviderError("sarvam", "tts_first_audio_timeout", "Voice synthesis produced no prompt audio.", 504), "tts"), 20_000);
   try { await firstAudio; }
   finally { clearTimeout(timeout); }
   return { body, completion, cancel: () => aborter.abort() };

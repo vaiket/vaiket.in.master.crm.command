@@ -12,6 +12,7 @@
     "lint": "eslint . --max-warnings=0",
     "vobiz:edge": "tsx backend/vobiz-edge/server.ts",
     "test:vobiz-media": "node scripts/test-vobiz-media.mjs",
+    "test:vobiz-l16": "node scripts/test-vobiz-l16.mjs",
     "test:vobiz-session-limits": "node scripts/test-vobiz-session-limits.mjs",
     "test:vobiz-ai-stream": "tsx scripts/test-vobiz-ai-stream.ts",
     "test:vobiz-live-providers": "node --import tsx scripts/test-vobiz-live-providers.mjs",
@@ -25,7 +26,7 @@
     "test:db": "node scripts/run-db-smoke.mjs full",
     "test:db:smoke": "node scripts/run-db-smoke.mjs",
     "test:backup-restore": "node scripts/test-backup-restore.mjs",
-    "test": "npm run test:runtime && npm run test:vobiz-media && npm run test:vobiz-session-limits && npm run test:vobiz-ai-stream && npm run test:vobiz-call-start && npm run test:unit && npm run test:api"
+    "test": "npm run test:runtime && npm run test:vobiz-media && npm run test:vobiz-l16 && npm run test:vobiz-session-limits && npm run test:vobiz-ai-stream && npm run test:vobiz-call-start && npm run test:unit && npm run test:api"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "^3.716.0",

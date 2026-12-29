@@ -76,6 +76,13 @@ export class SarvamTtsProvider implements TtsProvider {
       const status = response.status === 429 ? 429 : response.status === 401 || response.status === 403 ? 502 : response.status >= 500 ? 503 : 502;
       throw new ProviderError("sarvam", data.error?.code || `http_${response.status}`, data.error?.message || `Sarvam streaming TTS returned HTTP ${response.status}`, status, { upstreamStatus: response.status, retryAfterMs, rateLimitHeaders, attempts: 1 });
     }
+    const expectedContentType = ({ mp3: "audio/mpeg", wav: "audio/wav", aac: "audio/aac", flac: "audio/flac",
+      linear16: "audio/pcm", mulaw: "audio/mulaw", alaw: "audio/alaw", opus: "audio/opus" } as Record<string, string>)[codec];
+    const actualContentType = response.headers.get("content-type")?.split(";", 1)[0].trim().toLowerCase();
+    if (expectedContentType && actualContentType !== expectedContentType && !(codec === "mulaw" && actualContentType === "audio/x-mulaw")) {
+      await response.body.cancel().catch(() => undefined);
+      throw new ProviderError("sarvam", "unsupported_audio_codec", "Sarvam returned audio in an unexpected codec.", 503, { upstreamStatus: response.status });
+    }
     succeeded = true;
     if (request.deferUsage) void recordUsage({ provider: "sarvam", operation: "text_to_speech_stream", units: text.length, unitType: "characters", latencyMs, status: "success", costUsd: sarvamCostUsd(text.length, model) }).catch(() => undefined);
     else await recordUsage({ provider: "sarvam", operation: "text_to_speech_stream", units: text.length, unitType: "characters", latencyMs, status: "success", costUsd: sarvamCostUsd(text.length, model) });

@@ -25,7 +25,10 @@ export async function POST(request: Request) {
   const body = parsedBody.data as { callId?: string; conversationId?: string; direction?: string; channels?: number; checksumSha256?: string; audio?: string } | null;
   if (!body?.callId || !body.conversationId || !body.audio || body.audio.length > 45_000_000 || !/^[a-zA-Z0-9_-]{8,160}$/.test(body.callId)
     || !/^[0-9a-f]{64}$/.test(body.checksumSha256 ?? "")) return NextResponse.json({ error: "Invalid recording payload." }, { status: 400 });
-  if (!(process.env.TIGRIS_BUCKET || process.env.TIGRIS_BUCKET_NAME) || !process.env.TIGRIS_ACCESS_KEY_ID || !process.env.TIGRIS_SECRET_ACCESS_KEY) return NextResponse.json({ error: "Tigris recording storage is not configured.", stage: "storage_config", code: "recording_storage_unconfigured" }, { status: 503 });
+  if (!(process.env.TIGRIS_BUCKET || process.env.TIGRIS_BUCKET_NAME) || !process.env.TIGRIS_ACCESS_KEY_ID || !process.env.TIGRIS_SECRET_ACCESS_KEY) {
+    console.error(JSON.stringify({ level: "error", event: "vobiz_recording_delivery_pending", stage: "storage_config", code: "recording_storage_unconfigured" }));
+    return NextResponse.json({ error: "Tigris recording storage is not configured.", stage: "storage_config", code: "recording_storage_unconfigured" }, { status: 503 });
+  }
   const admin = createAdminClient();
   if (!admin) return NextResponse.json({ error: "CRM database is unavailable." }, { status: 503 });
   const channels = body.channels === 2 ? 2 : 1;

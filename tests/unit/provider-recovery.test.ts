@@ -40,6 +40,24 @@ test("provider recovery covers retry, 429, caller cancellation, STT/LLM timeouts
     assert.equal(answer.text, "Synthetic reply. ");
     assert.equal(groqCalls.length, 2, "temporary Groq failure did not retry once");
 
+    let crlfStream!: ReadableStreamDefaultController<Uint8Array>;
+    const deltas: string[] = [];
+    groqHandler = async () => new Response(new ReadableStream<Uint8Array>({
+      start(controller) { crlfStream = controller; },
+    }), { status: 200, headers: { "content-type": "text/event-stream" } });
+    const crlfAnswer = respondWithGroq([{ role: "user", content: "synthetic request" }], undefined,
+      { maxAttempts: 1, onDelta: delta => deltas.push(delta) });
+    for (let attempt = 0; attempt < 50 && !crlfStream; attempt++) await new Promise(resolve => setTimeout(resolve, 1));
+    assert.ok(crlfStream, "Groq stream did not open");
+    crlfStream.enqueue(new TextEncoder().encode('data: {"choices":[{"delta":{"content":"Early phrase. "}}]}\r'));
+    crlfStream.enqueue(new TextEncoder().encode("\n\r\n"));
+    await new Promise(resolve => setTimeout(resolve, 10));
+    const deliveredBeforeClose = deltas.join("");
+    crlfStream.enqueue(new TextEncoder().encode('data: [DONE]\r\n\r\n'));
+    crlfStream.close();
+    await crlfAnswer;
+    assert.equal(deliveredBeforeClose, "Early phrase. ", "CRLF SSE must deliver audio phrases before Groq closes the stream");
+
     groqCalls.length = 0;
     groqHandler = async () => new Response('{"error":{"code":"rate_limit_exceeded"}}', { status: 429, headers: { "retry-after": "0" } });
     await assert.rejects(respondWithGroq([{ role: "user", content: "synthetic request" }], undefined, { maxAttempts: 2 }), (error: unknown) => {

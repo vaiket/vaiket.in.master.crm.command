@@ -197,9 +197,31 @@ export async function respondWithGroq(messages: ChatMessage[], model?: string, o
       if (chunk.error) throw new ProviderError("groq", chunk.error.code || chunk.error.type || "stream_provider_error", chunk.error.message || "Groq returned an error inside its stream.", 503, { upstreamStatus: 200, rateLimitHeaders, attempts });
       const choice = chunk.choices?.[0]; const token = choice?.delta?.content || choice?.delta?.reasoning_content || ""; if (token && firstTokenLatencyMs === null) { firstTokenLatencyMs = Date.now() - started; options.onFirstToken?.(); } const delta = choice?.delta?.content || ""; text += delta; if (delta) options.onDelta?.(delta); if (choice?.finish_reason) finishReason = choice.finish_reason; if (chunk.usage) usage = chunk.usage;
     };
+    const consumeEvent = (event: string) => {
+      const payload = event.split("\n").filter(line => line.startsWith("data:")).map(line => line.slice(5).trimStart()).join("\n");
+      if (payload) consume(payload);
+    };
+    const drainEvents = () => {
+      let boundary = buffer.indexOf("\n\n");
+      while (boundary >= 0) {
+        consumeEvent(buffer.slice(0, boundary));
+        buffer = buffer.slice(boundary + 2);
+        boundary = buffer.indexOf("\n\n");
+      }
+      if (buffer.length > 1_048_576) throw new ProviderError("groq", "stream_event_too_large", "Groq returned an oversized streaming event.", 503, { upstreamStatus: 200, rateLimitHeaders, attempts });
+    };
     try {
-      while (true) { const next = await reader.read(); if (next.done) break; buffer += decoder.decode(next.value, { stream: true }); let boundary = buffer.indexOf("\n\n"); while (boundary >= 0) { const event = buffer.slice(0, boundary); buffer = buffer.slice(boundary + 2); for (const line of event.split("\n")) if (line.startsWith("data:")) consume(line.slice(5).trim()); boundary = buffer.indexOf("\n\n"); } }
-      if (buffer.trim()) for (const line of buffer.split("\n")) if (line.startsWith("data:")) consume(line.slice(5).trim());
+      while (true) {
+        const next = await reader.read();
+        if (next.done) break;
+        buffer += decoder.decode(next.value, { stream: true });
+        buffer = buffer.replace(/\r\n|\r(?=.)/g, "\n");
+        drainEvents();
+      }
+      buffer += decoder.decode();
+      buffer = buffer.replace(/\r\n?/g, "\n");
+      drainEvents();
+      if (buffer.trim()) consumeEvent(buffer);
     } catch (error) {
       await reader.cancel().catch(() => undefined);
       if (timeoutSignal.aborted) throw new ProviderError("groq", "llm_timeout", "Groq response timed out.", 504, { upstreamStatus: 200, rateLimitHeaders, attempts });

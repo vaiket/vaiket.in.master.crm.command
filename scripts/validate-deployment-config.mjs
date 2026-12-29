@@ -22,7 +22,7 @@ assert.match(crmUnit, /^WorkingDirectory=\/opt\/vaiket\/current$/m);
 assert.match(voiceUnit, /^WorkingDirectory=\/opt\/vaiket\/current$/m);
 assert.match(crmUnit, /^ExecStart=.*next start -H 127\.0\.0\.1 -p 5000$/m);
 assert.match(crmUnit, /^ExecStartPre=.*check-production-env\.mjs$/m);
-assert.match(voiceUnit, /^ExecStartPre=.*check-production-env\.mjs --edge --disabled$/m);
+assert.match(voiceUnit, /^ExecStartPre=.*check-production-env\.mjs --edge$/m);
 assert.match(voiceUnit, /^ExecStart=.*backend\/vobiz-edge\/server\.ts$/m);
 assert.match(crmUnit, /node-v24\.13\.0/);
 assert.match(voiceUnit, /node-v24\.13\.0/);

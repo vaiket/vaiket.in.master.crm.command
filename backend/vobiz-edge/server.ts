@@ -33,7 +33,7 @@ if (!sessionSecret || !edgeSecret) throw new Error("VOBIZ_MEDIA_SECRET and VOBIZ
 if (!recordingSpoolDir) throw new Error("VOBIZ_RECORDING_SPOOL_DIR is required in production.");
 if (process.env.NODE_ENV === "production" && !isAbsolute(recordingSpoolDir)) throw new Error("VOBIZ_RECORDING_SPOOL_DIR must be an absolute persistent path.");
 
-type Diagnostics = { mediaFrames: number; inboundFrames: number; ignoredTrackFrames: number; missingTrackFrames: number; malformedFrames: number; decodedBytes: number; pcmuPayloadBytes: number; pcmuSilenceBytes: number; pcmuAllSilenceFrames: number; sequenceGaps: number; chunkGaps: number; timestampGaps: number; timestampBackwards: number; firstMediaTimestampMs: number | null; lastMediaTimestampMs: number | null; lastChunk: number | null; rmsSumSquares: number; rmsFrames: number; maxRms: number; lastThresholdRms: number; lastEndpointThresholdMs: number | null; framesAboveThreshold: number; speechFrames: number; speechDuringPlaybackFrames: number; speechDuringProcessingFrames: number; speechOnsets: number; dispatchedTurns: number; noSpeechTurns: number; successfulTurns: number; playAudioChunks: number; clearAudioCount: number; checkpointCount: number; stopCommands: number; firstAudioByteMs: number | null; lastStageLatency: Record<string, number | null>; lastTurnStatus: string };
+type Diagnostics = { mediaFrames: number; inboundFrames: number; ignoredTrackFrames: number; missingTrackFrames: number; malformedFrames: number; decodedBytes: number; decodedPcmBytes: number; resampledFrames: number; pcmuPayloadBytes: number; pcmuSilenceBytes: number; pcmuAllSilenceFrames: number; sequenceGaps: number; chunkGaps: number; timestampGaps: number; timestampBackwards: number; firstMediaTimestampMs: number | null; lastMediaTimestampMs: number | null; lastChunk: number | null; rmsSumSquares: number; rmsFrames: number; maxRms: number; lastThresholdRms: number; lastEndpointThresholdMs: number | null; framesAboveThreshold: number; speechFrames: number; speechDuringPlaybackFrames: number; speechDuringProcessingFrames: number; speechOnsets: number; dispatchedTurns: number; noSpeechTurns: number; successfulTurns: number; playAudioChunks: number; clearAudioCount: number; checkpointCount: number; stopCommands: number; firstAudioByteMs: number | null; lastStageLatency: Record<string, number | null>; lastTurnStatus: string };
 type RecordedAudio = { offsetMs: number; pcm: Buffer };
 type Session = { callId: string; streamId: string; agentId: string; conversationId: string; direction: string; recordingConsent: boolean; silenceTimeoutSeconds: number; aiRetryAttempts: number; allowInterruptions: boolean; socket: WebSocket; generation: number; speaking: boolean; silenceMs: number; speechMs: number; speechCandidateMs: number; bargeInTriggered: boolean; utterance: Buffer[]; utteranceBytes: number; preRoll: Buffer[]; processing: boolean; turnAborter: AbortController | null; currentTurnId: string; currentTrace: VoiceTrace; lastSpeechFrameMs: number; lastEndpointMs: number; inboundPcm: RecordedAudio[]; outboundPcm: RecordedAudio[]; recordedBytes: number; closed: boolean; tracks: string[]; encoding: string; sampleRate: number; startedAt: number; lastMediaAt: number; lastPongAt: number; lifetimeTimer: NodeJS.Timeout | null; idleTimer: NodeJS.Timeout | null; heartbeatTimer: NodeJS.Timeout | null; recordingClockOffsetMs: number | null; lastDiagnosticAt: number; lastSpeechAt: number; silenceTimeoutMs: number; silenceTimer: NodeJS.Timeout | null; hangupRequested: boolean; noiseFloor: number; lastSequenceNumber: number | null; diagnostics: Diagnostics };
 const sessions = new Set<Session>();
@@ -113,13 +113,25 @@ function pcmToMuLaw(input: Buffer) {
   return out;
 }
 
-function decodeInbound(payload: Buffer, encoding: string) {
+function decodeInbound(payload: Buffer, encoding: string, sampleRate: number) {
   const kind = encoding.toLowerCase();
-  if (kind.includes("mulaw") || kind.includes("pcmu")) return muLawToPcm(payload);
+  if (kind.includes("mulaw") || kind.includes("pcmu")) {
+    if (sampleRate !== 8000) throw new Error("Unsupported PCMU sample rate.");
+    return muLawToPcm(payload);
+  }
   if (kind.includes("l16")) {
+    if (payload.length % (sampleRate === 16000 ? 4 : 2)) throw new Error("Unaligned L16 audio frame.");
     const out = Buffer.from(payload);
     for (let i = 0; i + 1 < out.length; i += 2) { const a = out[i]; out[i] = out[i + 1]; out[i + 1] = a; }
-    return out;
+    if (sampleRate === 8000) return out;
+    if (sampleRate !== 16000) throw new Error("Unsupported L16 sample rate.");
+    const downsampled = Buffer.alloc(out.length / 2);
+    for (let i = 0; i < downsampled.length / 2; i++) {
+      const first = out.readInt16LE(i * 4);
+      const second = out.readInt16LE(i * 4 + 2);
+      downsampled.writeInt16LE(Math.round((first + second) / 2), i * 2);
+    }
+    return downsampled;
   }
   throw new Error(`Unsupported Vobiz inbound format: ${encoding}`);
 }
@@ -247,6 +259,8 @@ function reportDiagnostics(session: Session, reason: string) {
     missingTrackFrames: diagnostics.missingTrackFrames,
     malformedFrames: diagnostics.malformedFrames,
     decodedBytes: diagnostics.decodedBytes,
+    decodedPcmBytes: diagnostics.decodedPcmBytes,
+    resampledFrames: diagnostics.resampledFrames,
     pcmuPayloadBytes: diagnostics.pcmuPayloadBytes,
     pcmuSilenceBytes: diagnostics.pcmuSilenceBytes,
     pcmuAllSilenceFrames: diagnostics.pcmuAllSilenceFrames,
@@ -408,10 +422,12 @@ async function processGreeting(session: Session) {
   session.currentTrace = {};
   const generation = session.generation;
   const requestStarted = Date.now();
+  let failure: MediaFailure | null = null;
   try {
     const response = await aiTurnRequest(session, { greeting: true }, session.currentTurnId);
     if (!response.ok) {
       const detail = await mediaTurnFailure(response);
+      failure = detail;
       session.diagnostics.lastTurnStatus = `greeting_http_${response.status}`;
       void mediaEvent(session, "media_diagnostics", { reason: "greeting_failed", status: response.status, detail });
       throw new Error(`Greeting returned HTTP ${response.status}: ${detail.stage}/${detail.provider}/${detail.code}`);
@@ -419,21 +435,27 @@ async function processGreeting(session: Session) {
     if (response.headers.get("x-vobiz-audio-codec") === "mulaw" && response.body) {
       updateStageLatency(session, response);
       session.allowInterruptions = response.headers.get("x-vobiz-allow-interruptions") !== "false";
-      session.diagnostics.successfulTurns++;
       session.diagnostics.lastTurnStatus = "greeting_streaming";
+      const playedBefore = session.diagnostics.playAudioChunks;
       await playMuLawStream(session, response.body, generation, requestStarted);
+      if (generation === session.generation && !session.closed && session.diagnostics.playAudioChunks === playedBefore) throw new Error("Empty greeting audio stream.");
+      if (session.diagnostics.playAudioChunks > playedBefore) session.diagnostics.successfulTurns++;
+      session.diagnostics.lastTurnStatus = "greeting_complete";
       return;
     }
     const result = await response.json() as { audio?: string; contentType?: string; error?: string; allowInterruptions?: boolean };
     if (!result.audio) throw new Error(result.error || "Greeting returned no audio.");
     session.allowInterruptions = result.allowInterruptions !== false;
-    session.diagnostics.successfulTurns++;
     session.diagnostics.lastTurnStatus = "greeting_complete";
     await playWav(session, getWav(Buffer.from(result.audio, "base64"), result.contentType ?? "audio/wav"), generation);
+    session.diagnostics.successfulTurns++;
   } catch (error) {
     if (!session.closed && !(aborter.signal.aborted && generation !== session.generation)) {
       failedGreetings++;
-      console.error(JSON.stringify({ level: "error", event: "vobiz_greeting_failed", name: error instanceof Error ? error.name : "unknown" }));
+      const detail = failure ?? { stage: "playback", provider: "edge", code: error instanceof Error && error.message === "Empty greeting audio stream." ? "empty_audio_stream" : "playback_failed" };
+      session.diagnostics.lastTurnStatus = `greeting_${detail.code}`;
+      console.error(JSON.stringify({ level: "error", event: "vobiz_greeting_failed", turnId: session.currentTurnId, ...detail }));
+      void mediaEvent(session, "media_diagnostics", { reason: "greeting_failed", detail });
     }
   }
   finally {
@@ -459,6 +481,7 @@ async function processTurn(session: Session) {
   const requestStarted = Date.now();
   session.diagnostics.dispatchedTurns++;
   session.diagnostics.lastTurnStatus = "stt_dispatched";
+  let failure: MediaFailure | null = null;
   reportDiagnostics(session, "stt_dispatched");
   try {
     const audio = wavPcm16(Buffer.concat(session.utterance), 8000);
@@ -468,6 +491,7 @@ async function processTurn(session: Session) {
     updateStageLatency(session, response);
     if (!response.ok) {
       const detail = await mediaTurnFailure(response);
+      failure = detail;
       if (response.status === 422) { session.diagnostics.noSpeechTurns++; session.diagnostics.lastTurnStatus = "stt_no_speech"; }
       else session.diagnostics.lastTurnStatus = `turn_http_${response.status}`;
       void mediaEvent(session, "media_diagnostics", { reason: session.diagnostics.lastTurnStatus, status: response.status, detail, dispatchedTurns: session.diagnostics.dispatchedTurns, noSpeechTurns: session.diagnostics.noSpeechTurns });
@@ -475,22 +499,28 @@ async function processTurn(session: Session) {
     }
     if (response.headers.get("x-vobiz-audio-codec") === "mulaw" && response.body) {
       session.allowInterruptions = response.headers.get("x-vobiz-allow-interruptions") !== "false";
-      session.diagnostics.successfulTurns++;
       session.diagnostics.lastTurnStatus = "turn_streaming";
+      const playedBefore = session.diagnostics.playAudioChunks;
       await playMuLawStream(session, response.body, generation, requestStarted);
+      if (generation === session.generation && !session.closed && session.diagnostics.playAudioChunks === playedBefore) throw new Error("Empty turn audio stream.");
+      if (session.diagnostics.playAudioChunks > playedBefore) session.diagnostics.successfulTurns++;
+      session.diagnostics.lastTurnStatus = "turn_complete";
       return;
     }
     const result = await response.json() as { audio?: string; contentType?: string; transcript?: string; response?: string; error?: string; allowInterruptions?: boolean };
     if (!result.audio) throw new Error(result.error || "AI turn returned no audio.");
     session.allowInterruptions = result.allowInterruptions !== false;
-    session.diagnostics.successfulTurns++;
     session.diagnostics.lastTurnStatus = "turn_complete";
     if (generation !== session.generation || session.closed) return;
     await playWav(session, getWav(Buffer.from(result.audio, "base64"), result.contentType ?? "audio/wav"), generation);
+    session.diagnostics.successfulTurns++;
   } catch (error) {
     if (!session.closed && !(aborter.signal.aborted && generation !== session.generation)) {
       failedMediaTurns++;
-      console.error(JSON.stringify({ level: "error", event: "vobiz_ai_turn_failed", name: error instanceof Error ? error.name : "unknown" }));
+      const detail = failure ?? { stage: "playback", provider: "edge", code: error instanceof Error && error.message === "Empty turn audio stream." ? "empty_audio_stream" : "playback_failed" };
+      session.diagnostics.lastTurnStatus = `turn_${detail.code}`;
+      console.error(JSON.stringify({ level: "error", event: "vobiz_ai_turn_failed", turnId: session.currentTurnId, ...detail }));
+      void mediaEvent(session, "media_diagnostics", { reason: "turn_failed", detail, playAudioChunks: session.diagnostics.playAudioChunks });
     }
   } finally {
     if (session.turnAborter === aborter) session.turnAborter = null;
@@ -578,7 +608,10 @@ function handleMedia(session: Session, payload: Buffer, providerTimestampMs?: nu
     if (payload.length && silenceBytes === payload.length) session.diagnostics.pcmuAllSilenceFrames++;
   }
   let pcm: Buffer;
-  try { pcm = decodeInbound(payload, session.encoding); } catch { session.diagnostics.malformedFrames++; console.error("Vobiz media frame decode failed."); return; }
+  try { pcm = decodeInbound(payload, session.encoding, session.sampleRate); }
+  catch { session.diagnostics.malformedFrames++; console.error(JSON.stringify({ level: "error", event: "vobiz_media_decode_failed", code: "invalid_audio_frame", encoding: session.encoding, sampleRate: session.sampleRate })); return; }
+  session.diagnostics.decodedPcmBytes += pcm.length;
+  if (session.sampleRate === 16000) session.diagnostics.resampledFrames++;
   recordAudio(session, "inbound", pcm, providerTimestampMs);
   const level = rms(pcm);
   const duration = Math.max(10, Math.round(pcm.length / 16));
@@ -684,7 +717,7 @@ webSockets.on("connection", (socket: WebSocket, _request: http.IncomingMessage, 
     ...auth, callId: auth.callId, streamId: "", socket, generation: 0, speaking: false, silenceMs: 0, speechMs: 0, speechCandidateMs: 0, bargeInTriggered: false,
     utterance: [], utteranceBytes: 0, preRoll: [], processing: false, turnAborter: null, currentTurnId: "", currentTrace: {}, lastSpeechFrameMs: 0, lastEndpointMs: 0, inboundPcm: [], outboundPcm: [], recordedBytes: 0, closed: false, allowInterruptions: true,
     tracks: [], encoding: "audio/x-mulaw", sampleRate: 8000, startedAt: now, lastMediaAt: now, lastPongAt: now, lifetimeTimer: null, idleTimer: null, heartbeatTimer: null, recordingClockOffsetMs: null, lastDiagnosticAt: now, lastSpeechAt: now, silenceTimeoutMs: auth.silenceTimeoutSeconds * 1000, silenceTimer: null, hangupRequested: false, noiseFloor: 0, lastSequenceNumber: null,
-    diagnostics: { mediaFrames: 0, inboundFrames: 0, ignoredTrackFrames: 0, missingTrackFrames: 0, malformedFrames: 0, decodedBytes: 0, pcmuPayloadBytes: 0, pcmuSilenceBytes: 0, pcmuAllSilenceFrames: 0, sequenceGaps: 0, chunkGaps: 0, timestampGaps: 0, timestampBackwards: 0, firstMediaTimestampMs: null, lastMediaTimestampMs: null, lastChunk: null, rmsSumSquares: 0, rmsFrames: 0, maxRms: 0, lastThresholdRms: VAD_BASE_RMS, lastEndpointThresholdMs: null, framesAboveThreshold: 0, speechFrames: 0, speechDuringPlaybackFrames: 0, speechDuringProcessingFrames: 0, speechOnsets: 0, dispatchedTurns: 0, noSpeechTurns: 0, successfulTurns: 0, playAudioChunks: 0, clearAudioCount: 0, checkpointCount: 0, stopCommands: 0, firstAudioByteMs: null, lastStageLatency: {}, lastTurnStatus: "connected" },
+    diagnostics: { mediaFrames: 0, inboundFrames: 0, ignoredTrackFrames: 0, missingTrackFrames: 0, malformedFrames: 0, decodedBytes: 0, decodedPcmBytes: 0, resampledFrames: 0, pcmuPayloadBytes: 0, pcmuSilenceBytes: 0, pcmuAllSilenceFrames: 0, sequenceGaps: 0, chunkGaps: 0, timestampGaps: 0, timestampBackwards: 0, firstMediaTimestampMs: null, lastMediaTimestampMs: null, lastChunk: null, rmsSumSquares: 0, rmsFrames: 0, maxRms: 0, lastThresholdRms: VAD_BASE_RMS, lastEndpointThresholdMs: null, framesAboveThreshold: 0, speechFrames: 0, speechDuringPlaybackFrames: 0, speechDuringProcessingFrames: 0, speechOnsets: 0, dispatchedTurns: 0, noSpeechTurns: 0, successfulTurns: 0, playAudioChunks: 0, clearAudioCount: 0, checkpointCount: 0, stopCommands: 0, firstAudioByteMs: null, lastStageLatency: {}, lastTurnStatus: "connected" },
   };
   sessions.add(session);
   sessionsAccepted++;
@@ -714,7 +747,8 @@ webSockets.on("connection", (socket: WebSocket, _request: http.IncomingMessage, 
       session.streamId = String(start?.streamId ?? message.streamId ?? "");
       session.encoding = String(start?.mediaFormat?.encoding ?? "audio/x-mulaw");
       session.sampleRate = Number(start?.mediaFormat?.sampleRate ?? 8000);
-      if (session.sampleRate !== 8000 || !/(mulaw|pcmu|l16)/i.test(session.encoding)) { socket.close(1003, "Unsupported inbound audio format"); return; }
+      if (!((/(mulaw|pcmu)/i.test(session.encoding) && session.sampleRate === 8000)
+        || (/l16/i.test(session.encoding) && (session.sampleRate === 8000 || session.sampleRate === 16000)))) { socket.close(1003, "Unsupported inbound audio format"); return; }
       session.tracks = Array.isArray(start?.tracks) ? start.tracks.map(String) : [];
       session.lastSpeechAt = Date.now();
       armSilenceTimer(session);
@@ -732,6 +766,7 @@ webSockets.on("connection", (socket: WebSocket, _request: http.IncomingMessage, 
       if (!media.track) session.diagnostics.missingTrackFrames++;
       if (track !== "inbound") { session.diagnostics.ignoredTrackFrames++; maybeReportDiagnostics(session); return; }
       session.diagnostics.inboundFrames++;
+      if (!/^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/.test(media.payload)) { session.diagnostics.malformedFrames++; return; }
       session.diagnostics.decodedBytes += Buffer.byteLength(media.payload, "base64");
       const timestamp = Number(media.timestamp);
       if (Number.isFinite(timestamp)) {

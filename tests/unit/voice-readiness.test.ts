@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { ProviderError } from "../../lib/ai/provider-error";
-import { voiceFailure } from "../../lib/ai/voice-diagnostics";
+import { voiceFailure, voiceStageEvent } from "../../lib/ai/voice-diagnostics";
 import { voiceAiReadiness } from "../../lib/ai/voice-readiness";
 
 const policy = { enabled: true, organization_monthly_usd: 10, actor_monthly_usd: 2,
@@ -57,4 +57,14 @@ test("diagnostics include only safe stage, provider, and code", () => {
     { stage: "llm", provider: "groq", code: "llm_timeout" });
   assert.deepEqual(voiceFailure(new ProviderError("groq", "secret@example.com", "fixture"), "stt"),
     { stage: "stt", provider: "groq", code: "provider_failure" });
+});
+
+test("voice stage diagnostics retain correlation and counts without caller content", () => {
+  const event = voiceStageEvent("12345678-1234-1234-1234-123456789abc", "stt_response", "completed", 42.3,
+    { wavBytes: 3200, transcriptCharacters: 19, event: 999, "caller@example.com": 1 });
+  assert.equal(event.turnId, "12345678-1234-1234-1234-123456789abc");
+  assert.equal(event.event, "vobiz_voice_stage");
+  assert.equal((event as Record<string, unknown>).wavBytes, 3200);
+  assert.equal(event.elapsedMs, 42);
+  assert.ok(!JSON.stringify(event).includes("caller@example.com"));
 });

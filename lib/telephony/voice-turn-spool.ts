@@ -18,6 +18,10 @@ export type VoiceTurnJob = {
   cost?: { sttSeconds: number; sttUsd: number; llmUsd: number; sarvamInr: number; promptTokens: number; completionTokens: number; ttsCharacters: number };
 };
 
+class VoiceTurnPersistenceError extends Error {
+  constructor(readonly stage: string, readonly code: string) { super("Voice turn persistence failed."); }
+}
+
 export function voiceTurnSpoolDirectory() {
   const directory = process.env.VOBIZ_TURN_SPOOL_DIR?.trim() || (process.env.NODE_ENV === "production" ? "" : ".runtime/voice-turn-spool");
   if (!directory || (process.env.NODE_ENV === "production" && !isAbsolute(directory))) throw new Error("VOBIZ_TURN_SPOOL_DIR must be a persistent absolute path in production.");
@@ -80,29 +84,29 @@ async function writeVoiceTurn(job: Omit<VoiceTurnJob, "id"> & { id?: string }) {
 
 async function persistVoiceTurn(job: VoiceTurnJob) {
   const admin = createAdminClient();
-  if (!admin) throw new Error("Voice turn database is unavailable.");
+  if (!admin) throw new VoiceTurnPersistenceError("database", "database_unconfigured");
   const started = await admin.from("call_events").select("call_history_id").eq("event_type", "vobiz.call_started").filter("payload->>CallUUID", "eq", job.callId).maybeSingle();
-  if (started.error) throw new Error("Voice turn call history lookup failed.");
+  if (started.error) throw new VoiceTurnPersistenceError("call_link", "lookup_failed");
   if (job.captureTranscript) {
     const message = await admin.from("conversation_messages").upsert({
       id: stableVoiceTurnId(job.id, "message"), conversation_id: job.conversationId,
       sender: job.kind === "customer" ? "customer" : "ai", content: job.text,
       provider: job.provider, external_id: job.callId,
-    }, { onConflict: "id" });
-    if (message.error) throw new Error("Voice turn transcript persistence failed.");
+    }, { onConflict: "id", ignoreDuplicates: true });
+    if (message.error) throw new VoiceTurnPersistenceError("transcript", "message_insert_failed");
     const event = await admin.from("call_events").upsert({
       id: stableVoiceTurnId(job.id, "transcript"), call_history_id: started.data?.call_history_id ?? null,
       event_type: "vobiz.transcript", payload: { CallUUID: job.callId, conversationId: job.conversationId,
         speaker: job.kind === "customer" ? "customer" : "agent", text: job.text, ...(job.language ? { language: job.language } : {}) },
-    }, { onConflict: "id" });
-    if (event.error) throw new Error("Voice turn event persistence failed.");
+    }, { onConflict: "id", ignoreDuplicates: true });
+    if (event.error) throw new VoiceTurnPersistenceError("transcript", "event_insert_failed");
   }
   if (job.kind === "assistant" && job.latency && job.cost) {
     const latency = await admin.from("call_events").upsert({
       id: stableVoiceTurnId(job.id, "latency"), call_history_id: started.data?.call_history_id ?? null,
       event_type: "vobiz.ai_latency", payload: { CallUUID: job.callId, conversationId: job.conversationId, model: "openai/gpt-oss-20b", ...job.latency, trace: job.trace ?? {} },
-    }, { onConflict: "id" });
-    if (latency.error) throw new Error("Voice latency persistence failed.");
+    }, { onConflict: "id", ignoreDuplicates: true });
+    if (latency.error) throw new VoiceTurnPersistenceError("latency", "event_insert_failed");
     const cost = await admin.from("call_events").upsert({
       id: stableVoiceTurnId(job.id, "cost"), call_history_id: started.data?.call_history_id ?? null,
       event_type: "vobiz.ai_cost", payload: { CallUUID: job.callId, conversationId: job.conversationId,
@@ -111,12 +115,12 @@ async function persistVoiceTurn(job: VoiceTurnJob) {
         tts: { characters: job.cost.ttsCharacters, currency: "INR", cost: job.cost.sarvamInr },
         groqTotalUsd: job.cost.sttUsd + job.cost.llmUsd, sarvamTotalInr: job.cost.sarvamInr,
         pricingBasis: "configured or public pay-as-you-go estimate" },
-    }, { onConflict: "id" });
-    if (cost.error) throw new Error("Voice cost persistence failed.");
+    }, { onConflict: "id", ignoreDuplicates: true });
+    if (cost.error) throw new VoiceTurnPersistenceError("cost", "event_insert_failed");
   }
   // A delayed spool retry must never reopen a call already closed by a hangup or CDR.
   const conversation = await admin.from("conversations").update({ last_message_at: new Date().toISOString() }).eq("id", job.conversationId);
-  if (conversation.error) throw new Error("Voice conversation persistence failed.");
+  if (conversation.error) throw new VoiceTurnPersistenceError("conversation", "activity_update_failed");
 }
 
 let draining = false;
@@ -129,6 +133,7 @@ export async function deliverVoiceTurns(deliver: (job: VoiceTurnJob) => Promise<
     try { names = (await readdir(directory)).filter(name => name.endsWith(".turn")).sort(); }
     catch (error) { if ((error as NodeJS.ErrnoException).code === "ENOENT") return { delivered: 0, pending: 0 }; throw error; }
     let delivered = 0;
+    const failureCounts: Record<string, number> = {};
     for (const name of names) {
       const path = join(directory, name);
       try {
@@ -137,8 +142,14 @@ export async function deliverVoiceTurns(deliver: (job: VoiceTurnJob) => Promise<
         await deliver(job);
         await unlink(path).catch(error => { if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error; });
         delivered++;
-      } catch { console.error("Voice turn persistence pending; retained for retry."); }
+      } catch (error) {
+        const stage = error instanceof VoiceTurnPersistenceError ? error.stage : "spool";
+        const code = error instanceof VoiceTurnPersistenceError ? error.code : "delivery_failed";
+        const key = `${stage}:${code}`;
+        failureCounts[key] = (failureCounts[key] ?? 0) + 1;
+        console.error(JSON.stringify({ level: "error", event: "voice_turn_delivery_pending", stage, code }));
+      }
     }
-    return { delivered, pending: names.length - delivered };
+    return { delivered, pending: names.length - delivered, failureCounts };
   } finally { draining = false; }
 }

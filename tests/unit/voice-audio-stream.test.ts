@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { createVoiceAudioStream, voiceAudioQueueSnapshot } from "../../lib/ai/voice-audio-stream";
+import { ProviderError } from "../../lib/ai/provider-error";
 
 const pause = (ms: number) => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -133,4 +134,14 @@ test("audio queue metrics return to their baseline after the client drains playb
   assert.equal(after.textCharacters, baseline.textCharacters, JSON.stringify({ baseline, after }));
   assert.equal(after.audioBytes, baseline.audioBytes, JSON.stringify({ baseline, after }));
   assert.ok(after.peakAudioBytes >= 320);
+  assert.equal(after.producedAudioBytes - baseline.producedAudioBytes, 320);
+  assert.equal(after.deliveredAudioBytes - baseline.deliveredAudioBytes, 320);
+  assert.ok(after.sentTtsPhrases > baseline.sentTtsPhrases);
+});
+
+test("an empty Sarvam response reports a precise TTS failure", async () => {
+  await assert.rejects(createVoiceAudioStream({
+    openTts: async () => ({ sendText() {}, async flush() {}, close() {} }),
+    runLlm: async onDelta => { onDelta("A complete phrase. "); return "done"; },
+  }), (error: unknown) => error instanceof ProviderError && error.provider === "sarvam" && error.code === "tts_empty_audio");
 });

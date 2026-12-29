@@ -13,7 +13,7 @@ import { reserveAiBudget, sarvamCostUsd, settleAiBudget, withAiBudgetActor } fro
 import { deliverVoiceTurns, enqueueVoiceTurn, stableVoiceTurnId, voiceTurnSpoolStats } from "../../../../../lib/telephony/voice-turn-spool";
 import { voiceNowMs, voiceTraceDurations, type VoiceTrace } from "../../../../../lib/telephony/voice-trace";
 import { voiceAudioQueueSnapshot } from "../../../../../lib/ai/voice-audio-stream";
-import { voiceFailure } from "../../../../../lib/ai/voice-diagnostics";
+import { voiceFailure, voiceStageEvent } from "../../../../../lib/ai/voice-diagnostics";
 
 export const runtime = "nodejs";
 export const maxDuration = 120;
@@ -22,6 +22,9 @@ type Admin = NonNullable<ReturnType<typeof createAdminClient>>;
 type AgentConfig = { id: string; name: string; active: boolean; system_prompt: string; master_instructions: string | null; language: string; voice: string | null; voice_name: string | null; greeting: string | null; conversation_goal: string | null; conversation_rules: string[] | null; capture_transcript: boolean | null; allow_interruptions: boolean | null };
 type ConversationMessage = { sender: string; content: string };
 type TurnBody = { audio?: string; callId?: string; agentId?: string; conversationId?: string; turnId?: string; edgeTrace?: { lastSpeechFrame?: number; endOfTurn?: number }; greeting?: boolean; simulate?: boolean; streamAudio?: boolean; preload?: boolean; cleanup?: boolean; aiRetryAttempts?: number };
+function logVoiceStage(turnId: string, stage: string, outcome: "started" | "completed" | "failed", started: number, metrics: Record<string, number> = {}) {
+  console.log(JSON.stringify(voiceStageEvent(turnId, stage, outcome, Date.now() - started, metrics)));
+}
 let turnDeliveryStarted = false;
 function scheduleTurnDelivery() {
   if (!turnDeliveryStarted) {
@@ -111,14 +114,18 @@ function sarvamCostInr(characters: number, model: string) {
 async function streamGreeting(input: { agent: AgentConfig; callId: string; conversationId: string; turnId: string; text: string; routeStarted: number; agentLoadMs: number }) {
   const { agent, callId, conversationId, turnId, text, routeStarted, agentLoadMs } = input;
   const model = process.env.SARVAM_TTS_MODEL === "bulbul:v3" ? "bulbul:v3" as const : "bulbul:v4-flash" as const;
+  const ttsStarted = Date.now();
+  logVoiceStage(turnId, "greeting_tts", "started", ttsStarted, { textCharacters: text.length });
   const tts = await getTtsProvider().stream({ text, languageCode: languageCodeFor(agent.language), speaker: agent.voice_name || agent.voice || undefined, sampleRate: 8000, model, codec: "mulaw", deferUsage: true });
   if (tts.codec !== "mulaw" || tts.sampleRate !== 8000 || !tts.contentType.includes("mulaw")) throw new Error("Sarvam greeting must be 8 kHz μ-law audio.");
+  logVoiceStage(turnId, "greeting_tts", "completed", ttsStarted);
   const latency = { totalMs: Date.now() - routeStarted, agentLoadMs, sttMs: null, llmMs: null, llmFirstTokenMs: null, ttsMs: tts.latencyMs, contextLoadMs: null, firstAudioByteMs: null, streaming: 1 };
   const persistence = enqueueVoiceTurn({ id: turnId, kind: "assistant", callId, conversationId, text: agent.capture_transcript === false ? "" : text,
     greeting: true, captureTranscript: agent.capture_transcript !== false, provider: "sarvam-tts-http-stream",
     latency, cost: { sttSeconds: 0, sttUsd: 0, llmUsd: 0, sarvamInr: sarvamCostInr(text.length, model), promptTokens: 0, completionTokens: 0, ttsCharacters: text.length } });
   try { await persistence; scheduleTurnDelivery(); rememberMessages(conversationId, [{ sender: "ai", content: text }]); }
   catch (error) { await tts.body.cancel().catch(() => undefined); throw error; }
+  logVoiceStage(turnId, "transcript_spool", "completed", routeStarted);
   return new Response(tts.body, { headers: { "Content-Type": "application/octet-stream", "Cache-Control": "no-store", "x-vobiz-audio-codec": "mulaw", "x-vobiz-sample-rate": "8000", "x-vobiz-latency": Buffer.from(JSON.stringify(latency)).toString("base64url"), "x-vobiz-allow-interruptions": String(agent.allow_interruptions !== false) } });
 }
 
@@ -191,17 +198,24 @@ async function streamLlmReply(input: {
   try {
     audio = await createVoiceAudioStream({
       signal,
-      openTts: (onAudio, ttsSignal) => acquireSarvamCall({ callId, model,
-        languageCode: languageCodeFor(agent.language), speaker: resolveSarvamSpeaker(model, agent.voice_name || agent.voice || undefined),
-      }, onAudio, ttsSignal),
+      openTts: async (onAudio, ttsSignal) => {
+        const started = Date.now();
+        logVoiceStage(turnId, "tts_connect", "started", started);
+        const session = await acquireSarvamCall({ callId, model,
+          languageCode: languageCodeFor(agent.language), speaker: resolveSarvamSpeaker(model, agent.voice_name || agent.voice || undefined),
+        }, onAudio, ttsSignal);
+        logVoiceStage(turnId, "tts_connect", "completed", started);
+        return session;
+      },
       runLlm: (onDelta, llmSignal) => respondWithGroq(messages, "openai/gpt-oss-20b", { deferUsage: true, maxAttempts: aiRetryAttempts,
-        onDelta, signal: llmSignal, onRequest: () => { trace.llmRequest = voiceNowMs(); },
-        onFirstToken: () => { if (!trace.llmFirstToken) trace.llmFirstToken = voiceNowMs(); } }),
-      onTrace: stage => { if (stage === "first_tts_phrase") trace.firstTtsPhrase = voiceNowMs(); else trace.firstAudio = voiceNowMs(); },
-      onFailure: (error, stage) => console.error(JSON.stringify({ level: "error", event: "vobiz_audio_stream_failed", ...voiceFailure(error, stage) })),
+        onDelta, signal: llmSignal, onRequest: () => { trace.llmRequest = voiceNowMs(); logVoiceStage(turnId, "llm_request", "started", routeStarted); },
+        onFirstToken: () => { if (!trace.llmFirstToken) trace.llmFirstToken = voiceNowMs(); logVoiceStage(turnId, "llm_first_token", "completed", routeStarted); } }),
+      onTrace: stage => { if (stage === "first_tts_phrase") trace.firstTtsPhrase = voiceNowMs(); else trace.firstAudio = voiceNowMs(); logVoiceStage(turnId, stage, "completed", routeStarted); },
+      onFailure: (error, stage) => console.error(JSON.stringify({ level: "error", event: "vobiz_audio_stream_failed", turnId, ...voiceFailure(error, stage) })),
       onLlmComplete: async answer => {
         const responseText = answer.text.trim();
         if (!responseText) throw new Error("The AI returned an empty response.");
+        logVoiceStage(turnId, "llm_response", "completed", routeStarted, { responseCharacters: responseText.length });
         await enqueueVoiceTurn({ id: stableVoiceTurnId(turnId, "assistant"), kind: "assistant", callId, conversationId,
           text: agent.capture_transcript === false ? "" : responseText, captureTranscript: agent.capture_transcript !== false, provider: "groq-gpt-oss-20b-sarvam-ws",
           latency: { totalMs: Date.now() - routeStarted, agentLoadMs, llmMs: answer.latencyMs,
@@ -214,6 +228,7 @@ async function streamLlmReply(input: {
         assistantQueued = true;
         rememberMessages(conversationId, [{ sender: "ai", content: responseText }]);
         scheduleTurnDelivery();
+        logVoiceStage(turnId, "transcript_spool", "completed", routeStarted);
       },
       onLlmPartial: async partial => {
         if (assistantQueued || agent.capture_transcript === false) return;
@@ -252,6 +267,7 @@ export async function POST(request: Request) {
   const body = parsedBody.data as (TurnBody & { callId: string; agentId: string }) | null;
   if (!body?.callId || !body.agentId || (!body.greeting && !body.audio && !body.preload && !body.cleanup) || (body.audio?.length ?? 0) > 10_000_000) return NextResponse.json({ error: "Invalid media turn." }, { status: 400 });
   const turnId = body.turnId && /^[0-9a-f-]{36}$/i.test(body.turnId) ? body.turnId : randomUUID();
+  logVoiceStage(turnId, "media_turn", "started", routeStarted);
   const trace: VoiceTrace = {};
   const now = voiceNowMs();
   for (const stage of ["lastSpeechFrame", "endOfTurn"] as const) {
@@ -281,6 +297,7 @@ export async function POST(request: Request) {
   }
   return withAiBudgetActor(budgetActor, async () => {
   const { agent, loadMs: agentLoadMs } = await loadAgent(admin, body.agentId);
+  logVoiceStage(turnId, "agent_load", agent ? "completed" : "failed", routeStarted, { loadMs: agentLoadMs });
   const aiRetryAttempts = Math.max(1, Math.min(2, Math.floor(Number(body.aiRetryAttempts ?? process.env.VOBIZ_AI_RETRY_ATTEMPTS ?? 1)) || 1));
   if (!agent) return NextResponse.json({ error: "The selected AI agent is unavailable." }, { status: 404 });
   if (body.preload) {
@@ -320,9 +337,11 @@ export async function POST(request: Request) {
     const audioBytes = Buffer.from(body.audio!, "base64");
     const audioFile = new File([audioBytes], "caller.wav", { type: "audio/wav" });
     const sttPrompt = process.env.VOBIZ_STT_PROMPT?.trim() || `${agent.name}; Vaiket; Vaiket ReVibe; seller profile; seller registration; refurbished laptops; product listing; GST; PAN; verification. This is a Hindi and Hinglish phone call. Transcribe exactly what the caller says, preserving English business terms in English. Do not summarize or translate.`;
+    logVoiceStage(turnId, "stt_request", "started", routeStarted, { wavBytes: audioBytes.length });
     const transcribed = await transcribeWithGroq(audioFile, agent.language || undefined, { deferUsage: true, prompt: sttPrompt,
       model: process.env.VOBIZ_GROQ_STT_MODEL?.trim() || "whisper-large-v3", signal: request.signal, onRequest: () => { trace.sttRequest = voiceNowMs(); } });
     trace.sttComplete = voiceNowMs();
+    logVoiceStage(turnId, "stt_response", "completed", routeStarted, { transcriptCharacters: transcribed.text.length, sttMs: transcribed.latencyMs });
     text = transcribed.text.trim();
     transcribedLanguage = transcribed.language;
     sttMs = transcribed.latencyMs;
@@ -333,9 +352,14 @@ export async function POST(request: Request) {
       return NextResponse.json({ error: "No speech was detected.", latency: { sttMs } }, { status: 422 });
     }
     stage = "knowledge";
+    logVoiceStage(turnId, "knowledge", "started", routeStarted);
     const knowledgeResult = await admin.rpc("retrieve_agent_knowledge", { p_agent_id: agent.id, p_query: text, p_max_sources: 8 });
     const contextLoadMs = Date.now() - contextStarted;
-    if (knowledgeResult.error) return NextResponse.json({ error: "Agent knowledge retrieval failed.", stage: "knowledge", provider: "crm", code: "knowledge_unavailable" }, { status: 503 });
+    if (knowledgeResult.error) {
+      logVoiceStage(turnId, "knowledge", "failed", routeStarted);
+      return NextResponse.json({ error: "Agent knowledge retrieval failed.", stage: "knowledge", provider: "crm", code: "knowledge_unavailable" }, { status: 503 });
+    }
+    logVoiceStage(turnId, "knowledge", "completed", routeStarted, { sourceCount: knowledgeResult.data?.length ?? 0 });
     const system = [
       agent.system_prompt,
       agent.master_instructions ? `Mandatory agent instructions:\n${agent.master_instructions}` : "",
@@ -371,7 +395,7 @@ export async function POST(request: Request) {
     return NextResponse.json({ transcript: text, response: responseText, audio: tts.audioContent, audioCodec: tts.codec, sampleRate: tts.sampleRate, contentType: tts.contentType, allowInterruptions: agent.allow_interruptions !== false, latency });
   } catch (error) {
     const failure = voiceFailure(error, stage);
-    console.error(JSON.stringify({ level: "error", event: "vobiz_media_turn_failed", ...failure }));
+    console.error(JSON.stringify({ level: "error", event: "vobiz_media_turn_failed", turnId, elapsedMs: Date.now() - routeStarted, ...failure }));
     return NextResponse.json({ error: "AI media turn failed.", ...failure }, { status: failure.stage === "budget" ? 503 : 502 });
   }
   }, budgetActor && body.conversationId

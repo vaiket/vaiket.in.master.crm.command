@@ -53,3 +53,39 @@ test("voice turn spool applies a disk cap without removing pending jobs", async 
     await rm(directory, { recursive: true, force: true });
   }
 });
+
+test("transcript retry needs only the service role insert grant", async () => {
+  const directory = await mkdtemp(join(tmpdir(), "vaiket-turn-grant-test-"));
+  const prior = new Map(["VOBIZ_TURN_SPOOL_DIR", "NEXT_PUBLIC_SUPABASE_URL", "SUPABASE_SECRET_KEY"]
+    .map(name => [name, process.env[name]]));
+  const savedFetch = globalThis.fetch;
+  process.env.VOBIZ_TURN_SPOOL_DIR = directory;
+  process.env.NEXT_PUBLIC_SUPABASE_URL = "https://spool-grant-test.supabase.invalid";
+  process.env.SUPABASE_SECRET_KEY = "synthetic-service-key";
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input);
+    if (url.includes("/rest/v1/call_events") && url.includes("select=call_history_id"))
+      return new Response("null", { status: 200, headers: { "content-type": "application/json" } });
+    if (init?.method === "POST" && (url.includes("/rest/v1/conversation_messages") || url.includes("/rest/v1/call_events"))) {
+      const preference = new Headers(init.headers).get("prefer") ?? "";
+      if (preference.includes("merge-duplicates")) return new Response('{"code":"42501"}', { status: 403, headers: { "content-type": "application/json" } });
+      assert.match(preference, /ignore-duplicates/u);
+      return new Response(null, { status: 201 });
+    }
+    if (init?.method === "PATCH" && url.includes("/rest/v1/conversations")) return new Response(null, { status: 204 });
+    throw new Error("Unexpected mocked database request.");
+  }) as typeof fetch;
+  try {
+    await enqueueVoiceTurn({ kind: "customer", callId: "synthetic-call-12345678", conversationId: "12345678-1234-1234-1234-123456789abc",
+      text: "synthetic transcript", captureTranscript: true, provider: "groq-whisper" });
+    const result = await deliverVoiceTurns();
+    assert.equal(result.delivered, 1, "a service role without UPDATE must still deliver the transcript");
+    assert.equal(result.pending, 0);
+  } finally {
+    globalThis.fetch = savedFetch;
+    for (const [name, value] of prior) {
+      if (value === undefined) delete process.env[name]; else process.env[name] = value;
+    }
+    await rm(directory, { recursive: true, force: true });
+  }
+});
