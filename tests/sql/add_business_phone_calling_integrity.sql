@@ -312,4 +312,3 @@ end $$;
 reset role;
 rollback;
 \echo PASS Add Business server normalization, duplicate rollback, multi-phone links, atomic consent evidence, import compatibility, and RLS
-\n

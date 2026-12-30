@@ -50,6 +50,9 @@ try {
   created = true;
   await sqlFile(join("tests", "sql", "bootstrap.sql"));
   for (const file of files) {
+    if (file.endsWith("202612300001_link_authorized_standalone_leads.sql")) {
+      await sqlFile(join("tests", "sql", "add_business_existing_lead_23505_baseline.sql"));
+    }
     if (file.endsWith("202612290001_normal_manual_calling.sql")) {
       if (full) {
         await sqlFile(join("tests", "sql", "manual_test_number_exception.sql"));
@@ -97,7 +100,8 @@ try {
     await sqlFile(join("tests", "sql", "ai_budget.sql"));
     await run(process.execPath, ["tests/integration/concurrent-budget.mjs"], localEnv);
     await sqlFile(join("tests", "sql", "add_business_phone_calling_integrity.sql"));
-    console.log("PASS SQL permissions, preserved manual test exception, four-hour duration, Add Business phone/consent/RLS regressions, callback idempotency, queue isolation, concurrent admission, atomic AI budget, and generated types");
+    await sqlFile(join("tests", "sql", "add_business_existing_lead_linking.sql"));
+    console.log("PASS SQL permissions, preserved manual test exception, four-hour duration, Add Business existing-lead linking/phone/consent/RLS regressions, callback idempotency, queue isolation, concurrent admission, atomic AI budget, and generated types");
   } else {
     await sqlFile(join("tests", "sql", "milestone02_customer_fixture.sql"));
     await sqlFile(join("tests", "sql", "milestone01_import_knowledge.sql"));
@@ -106,6 +110,7 @@ try {
     await sqlFile(join("tests", "sql", "ai_budget.sql"));
     await sqlFile(join("tests", "sql", "normal_manual_calling.sql"));
     await sqlFile(join("tests", "sql", "add_business_phone_calling_integrity.sql"));
+    await sqlFile(join("tests", "sql", "add_business_existing_lead_linking.sql"));
     console.log("PASS synthetic Customer 360 fixture, import compensation, knowledge history, AI budget limits, and security boundaries");
   }
 } finally {

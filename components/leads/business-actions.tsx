@@ -5,6 +5,7 @@ import * as Dialog from "@radix-ui/react-dialog";
 import * as DropdownMenu from "@radix-ui/react-dropdown-menu";
 import { Check, Loader2, MoreHorizontal, Pencil, Plus, ShieldCheck, Trash2, X } from "lucide-react";
 import { normalizeIndianPhone } from "../../lib/crm/lead-import";
+import { parseBusinessPhoneConflict, type BusinessPhoneConflict } from "../../lib/crm/business-phone-conflict";
 import { createClient } from "../../lib/supabase/client";
 
 export type BusinessPhone = {
@@ -92,10 +93,11 @@ function eligibilityReason(reason: string) {
   return labels[reason] ?? `Manual calling is blocked: ${reason}.`;
 }
 
-export function BusinessActions({ business, client, onChanged }: {
+export function BusinessActions({ business, client, onChanged, onFindExistingBusiness }: {
   business: BusinessProfile | null;
   client: ReturnType<typeof createClient>;
   onChanged: (message: string) => Promise<void>;
+  onFindExistingBusiness: (phone: string) => void;
 }) {
   const [mode, setMode] = useState<Mode>(null);
   const [profile, setProfile] = useState<DraftProfile>(() => draftProfile(business));
@@ -106,6 +108,7 @@ export function BusinessActions({ business, client, onChanged }: {
   const [confirmed, setConfirmed] = useState(false);
   const [savedResult, setSavedResult] = useState<SaveBusinessResult | null>(null);
   const [eligibilityError, setEligibilityError] = useState("");
+  const [phoneConflict, setPhoneConflict] = useState<BusinessPhoneConflict | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
 
@@ -118,6 +121,7 @@ export function BusinessActions({ business, client, onChanged }: {
     })));
     setSavedResult(null);
     setEligibilityError("");
+    setPhoneConflict(null);
     setError("");
     setMode("edit");
   };
@@ -146,7 +150,7 @@ export function BusinessActions({ business, client, onChanged }: {
     if (normalized.some((phone) => !phone.id && phone.consented_to_call && (phone.consent_source?.trim().length ?? 0) < 5)) {
       return setError("Add at least 5 characters describing how the recipient consented for each checked phone.");
     }
-    setBusy(true); setError("");
+    setBusy(true); setError(""); setPhoneConflict(null);
     try {
       const { data, error: saveError } = await client.rpc("crm_save_owned_business_profile_with_eligibility", {
         p_business_id: business?.id ?? null,
@@ -159,7 +163,11 @@ export function BusinessActions({ business, client, onChanged }: {
       setEligibilityError("");
       setMode("saved");
       await onChanged(business ? "Business profile updated." : "Business profile added.");
-    } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not save the business profile."); }
+    } catch (caught) {
+      const message = caught instanceof Error ? caught.message : "Could not save the business profile.";
+      setError(message);
+      setPhoneConflict(parseBusinessPhoneConflict(message, normalized.map((phone) => phone.phone_normalized ?? "")));
+    }
     finally { setBusy(false); }
   };
 
@@ -201,6 +209,7 @@ export function BusinessActions({ business, client, onChanged }: {
     } catch (caught) { setError(caught instanceof Error ? caught.message : "Could not remove the business profile."); }
     finally { setBusy(false); }
   };
+  const existingBusinessPhone = phoneConflict?.kind === "existing_business" ? phoneConflict.phone : null;
 
   return <>
     {business ? <DropdownMenu.Root>
@@ -218,7 +227,7 @@ export function BusinessActions({ business, client, onChanged }: {
         <Dialog.Overlay className="fixed inset-0 z-50 bg-black/70" />
         <Dialog.Content className="fixed left-1/2 top-1/2 z-50 max-h-[90vh] w-[min(95vw,640px)] -translate-x-1/2 -translate-y-1/2 overflow-y-auto rounded-xl border border-line bg-panel p-5 shadow-2xl">
           <div className="mb-4 flex items-start justify-between gap-3"><div><Dialog.Title className="text-lg font-semibold">{mode === "edit" ? business ? "Edit business profile" : "Add business" : mode === "consent" ? "Manage phone consent" : mode === "saved" ? "Calling eligibility" : "Delete business profile"}</Dialog.Title><Dialog.Description className="mt-1 text-xs text-muted">{mode === "edit" ? "Save business details and phone numbers together." : mode === "consent" ? "Consent is recorded separately for each phone number." : mode === "saved" ? "The save completed. These results use the current manual calling rules." : "Remove this profile from active leads while keeping call history and audit records."}</Dialog.Description></div><Dialog.Close disabled={busy} aria-label="Close" className="rounded p-1 text-muted hover:text-ink"><X size={18} /></Dialog.Close></div>
-          {error && <p role="alert" className="mb-4 rounded border border-rose-400/40 bg-rose-400/10 p-3 text-xs text-danger">{error}</p>}
+          {error && <div role="alert" className="mb-4 flex flex-wrap items-center justify-between gap-2 rounded border border-rose-400/40 bg-rose-400/10 p-3 text-xs text-danger"><span>{error}</span>{existingBusinessPhone && <button type="button" onClick={() => { onFindExistingBusiness(existingBusinessPhone); setMode(null); setPhoneConflict(null); }} className="rounded border border-rose-400/40 px-3 py-1.5 font-medium text-ink">Find existing business</button>}</div>}
           {mode === "edit" && <form onSubmit={(event) => void saveProfile(event)}>
             <div className="grid gap-3 sm:grid-cols-2">{profileFields.map(([key, label]) => <label key={key} className="block text-xs text-muted">{label}<input required={key === "company_name"} type="text" maxLength={key === "company_name" ? 200 : 500} value={profile[key]} onChange={(event) => setProfile((current) => ({ ...current, [key]: event.target.value }))} className="input mt-1 w-full" /></label>)}</div>
             <label className="mt-3 block text-xs text-muted">Notes<textarea maxLength={5000} rows={3} value={profile.notes} onChange={(event) => setProfile((current) => ({ ...current, notes: event.target.value }))} className="input mt-1 w-full" /></label>
