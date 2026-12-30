@@ -571,5 +571,3 @@ begin
 end $$;
 revoke all on function public.crm_call_eligibility(text,timestamptz) from public,anon;
 grant execute on function public.crm_call_eligibility(text,timestamptz) to authenticated,service_role;
-
-\n
